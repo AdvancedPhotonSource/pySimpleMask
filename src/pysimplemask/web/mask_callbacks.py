@@ -1,568 +1,431 @@
 # Copyright © UChicago Argonne LLC
 # See LICENSE file for details
-"""Mask section callbacks for the pySimpleMask web viewer."""
+"""Callbacks of the Mask card: the shared Evaluate / Apply / Undo / Redo / Reset bar
+(dispatching on the active tab, as the Qt GUI does) and the controls of the six tabs."""
 
 from __future__ import annotations
 
 import base64
+import json
+import logging
+import os
 
 import numpy as np
-from dash import ALL, Input, Output, Patch, State, callback, ctx, html, no_update
+from dash import Input, Output, Patch, State, callback, ctx, dcc, no_update
+from dash.exceptions import PreventUpdate
 from scipy import ndimage
 
-from pysimplemask.web.image_utils import make_figure
+from pysimplemask.core.io import find_hdf_datasets_matching_shape
+from pysimplemask.web import ids
+from pysimplemask.web.figures import (
+    DRAGMODES,
+    SHAPE_STYLE,
+    outlier_figure,
+)
+from pysimplemask.web.mask_layout import (
+    MASK_TAB_TARGETS,
+    OUTLIER_INFO,
+    OUTLIER_NUM_DEFAULTS,
+    OUTLIER_NUM_LABELS,
+    THRESHOLD_PRESETS,
+)
+from pysimplemask.web.pixels import (
+    add_pixels,
+    parse_pixel_file,
+    parse_pixel_text,
+    pixel_list_text,
+    pixels_to_zero_loc,
+)
 from pysimplemask.web.server import model
-
-# DISPLAY_FIELD indices
-_PREVIEW = 5      # after mask_evaluate
-_SCAT_MASK = 1    # after mask_apply
-_SCATTERING = 0   # after reset
-
-
-def _fig(channel_idx: int, colormap: str | None, log_scale_list: list) -> object:
-    """Render the detector image for the given channel index."""
-    arr = model.dset.data_display[channel_idx]
-    return make_figure(
-        arr,
-        colormap=colormap or "jet",
-        log_scale=bool(log_scale_list),
-        center_vh=model.get_center("vh"),
-    )
-
-
-# ---------------------------------------------------------------------------
-# Reset (primary owner of mask-status and display-channel.value outputs)
-# ---------------------------------------------------------------------------
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value"),
-    Output("mask-status", "children"),
-    Input("mask-reset-btn", "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
+from pysimplemask.web.shapes import (
+    layout_shapes,
+    renumber,
+    rows_after_relayout,
+    rows_to_rois,
 )
-def mask_reset(n_clicks, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    model.mask_action("reset")
-    return _fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK, "Mask reset to blemish."
+from pysimplemask.web.state import tick
+
+logger = logging.getLogger(__name__)
+
+_ANGLE_MAPS = {"phi", "chi", "alpha"}
+_PREFERRED_KEYS = ("/qmap/mask", "/xpcs/qmap/mask")
+_MORPHOLOGY = {ids.MORPH_ERODE: ("erode", ndimage.binary_erosion), ids.MORPH_DILATE: ("dilate", ndimage.binary_dilation),
+               ids.MORPH_OPEN: ("open", ndimage.binary_opening), ids.MORPH_CLOSE: ("close", ndimage.binary_closing)}
 
 
-# ---------------------------------------------------------------------------
-# Blemish
-# ---------------------------------------------------------------------------
+def mask_summary() -> str:
+    """How much of the image the working mask keeps."""
+    if not model.is_ready() or model.mask is None:
+        return ""
+    bad = int(model.mask.size - model.mask.sum())
+    return f"Working mask: {bad} px masked ({bad / model.mask.size * 100:.3f}%)."
 
 
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("blemish-eval-btn", "n_clicks"),
-    State("blemish-path", "value"),
-    State("blemish-key", "value"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def blemish_evaluate(n_clicks, fname, key, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    if not fname:
-        return no_update, no_update, "Enter a blemish file path."
-    msg = model.mask_evaluate("mask_blemish", fname=fname, key=key or "/exchange/data")
-    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, f"Blemish preview: {msg}"
+# ── evaluate / apply / history ────────────────────────────────────────────────────────────────────
+
+def constraints_from_rows(rows) -> list:
+    """The Parametrize rows as the ``[map, logic, unit, begin, end]`` constraints of the engine."""
+    out = []
+    for row in rows or []:
+        if row.get("map") is None or row.get("begin") is None or row.get("end") is None:
+            continue
+        begin, end = float(row["begin"]), float(row["end"])
+        if begin > end:
+            begin, end = end, begin
+        out.append([row["map"], row.get("logic") or "AND", row.get("unit") or "", begin, end])
+    return out
 
 
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("blemish-apply-btn", "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def blemish_apply(n_clicks, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    model.mask_apply("mask_blemish")
-    return _fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK, "Blemish applied."
+def outlier_profiles(target, method, cutoff, num):
+    """Run an outlier evaluation: ``(saxs1d, zero_loc, x_label)``."""
+    cutoff = float(cutoff) if cutoff is not None else 3.0
+    num = int(num) if num else OUTLIER_NUM_DEFAULTS.get(target, 180)
+    method = method or "percentile"
+    if target == "boxes":
+        saxs1d, zero_loc = model.compute_adjacent_saxs1d(method=method, cutoff=cutoff, box_size=num)
+        return saxs1d, zero_loc, "box index (brightest first)"
+    saxs1d, zero_loc = model.compute_saxs1d(method=method, cutoff=cutoff, num=num)
+    return saxs1d, zero_loc, "q (Å⁻¹)"
 
 
-# ---------------------------------------------------------------------------
-# External mask file
-# ---------------------------------------------------------------------------
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("maskfile-eval-btn", "n_clicks"),
-    State("maskfile-path", "value"),
-    State("maskfile-key", "value"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def maskfile_evaluate(n_clicks, fname, key, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    if not fname:
-        return no_update, no_update, "Enter a mask file path."
-    msg = model.mask_evaluate("mask_file", fname=fname, key=key or "/exchange/data")
-    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, f"File preview: {msg}"
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("maskfile-apply-btn", "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def maskfile_apply(n_clicks, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    model.mask_apply("mask_file")
-    return _fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK, "File mask applied."
-
-
-# ---------------------------------------------------------------------------
-# Threshold evaluate / apply
-# ---------------------------------------------------------------------------
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("thresh-eval-btn", "n_clicks"),
-    State("thresh-low-enable", "value"),
-    State("thresh-low", "value"),
-    State("thresh-high-enable", "value"),
-    State("thresh-high", "value"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def threshold_evaluate(n_clicks, low_en, low, high_en, high,
-                       colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    msg = model.mask_evaluate(
-        "mask_threshold",
-        low=float(low) if low is not None else 0.0,
-        high=float(high) if high is not None else 1e8,
-        low_enable=bool(low_en),
-        high_enable=bool(high_en),
-    )
-    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, f"Threshold preview: {msg}"
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("thresh-apply-btn", "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def threshold_apply(n_clicks, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    model.mask_apply("mask_threshold")
-    return _fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK, "Threshold applied."
-
-
-# ---------------------------------------------------------------------------
-# Morphology (Erode / Dilate / Open / Close) — applied to model.mask directly
-# ---------------------------------------------------------------------------
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("morph-erode",  "n_clicks"),
-    Input("morph-dilate", "n_clicks"),
-    Input("morph-open",   "n_clicks"),
-    Input("morph-close",  "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def apply_morphology(erode, dilate, open_clicks, close_clicks,
-                     colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    action = ctx.triggered_id
-    ops = {
-        "morph-erode":  ndimage.binary_erosion,
-        "morph-dilate": ndimage.binary_dilation,
-        "morph-open":   ndimage.binary_opening,
-        "morph-close":  ndimage.binary_closing,
-    }
-    if action not in ops:
-        return no_update, no_update, no_update
-    new_mask = ops[action](model.mask).astype(bool)
-    model.mask = new_mask
-    model.dset.update_mask(model.mask)
-    return (_fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK,
-            f"Morphology: {action.split('-')[1]} applied.")
-
-
-# ---------------------------------------------------------------------------
-# Draw tab — activate mode, capture shapes, evaluate, apply
-# ---------------------------------------------------------------------------
-
-
-@callback(
-    Output("drawn-shapes", "data"),
-    Input("detector-image", "relayoutData"),
-    State("drawn-shapes", "data"),
-    prevent_initial_call=True,
-)
-def capture_drawn_shapes(relayout_data, current):
-    """Store Plotly's full shapes list whenever shapes change."""
-    if relayout_data is None:
-        return no_update
-    shapes = relayout_data.get("shapes")
-    if shapes is None:
-        return no_update
-    return list(shapes)
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Input("draw-activate-btn", "n_clicks"),
-    State("draw-shape", "value"),
-    prevent_initial_call=True,
-)
-def toggle_draw_mode(n_clicks, shape_type):
-    """Switch dragmode to draw; toggle off on even clicks."""
-    patch = Patch()
-    if n_clicks and n_clicks % 2 == 1:
-        patch["layout"]["dragmode"] = shape_type or "drawrect"
-        patch["layout"]["newshape"] = {"line": {"color": "cyan", "width": 2}}
+def evaluate_tab(tab, *, maskfile, maskfile_key, blemish, blemish_key, low_on, low, high_on, high, rows, pixels,
+                 outlier, constraints):
+    """Evaluate the mask of ``tab`` on the model; ``(message, outlier figure or None)``."""
+    messages = []
+    figure = None
+    if tab == "files":
+        for target, path, key in (("mask_blemish", blemish, blemish_key), ("mask_file", maskfile, maskfile_key)):
+            if not path or not str(path).strip():
+                continue
+            path = os.path.expanduser(str(path).strip())
+            if not os.path.isfile(path):
+                raise ValueError(f"not a file: {path}")
+            messages.append(model.mask_evaluate(target, fname=path, key=key))
+        if not messages:
+            raise ValueError("give a mask file or a blemish file")
+    elif tab == "draw":
+        rois = rows_to_rois(rows or [])
+        if not rois:
+            raise ValueError("draw a shape on the image first")
+        model.set_draw_rois(rois)
+        messages.append(model.evaluate_draw())
+    elif tab == "threshold":
+        messages.append(model.mask_evaluate(
+            "mask_threshold", low=float(low) if low is not None else 0.0,
+            high=float(high) if high is not None else 1e8, low_enable=bool(low_on), high_enable=bool(high_on)))
+    elif tab == "manual":
+        if not pixels:
+            raise ValueError("the pixel list is empty")
+        messages.append(model.mask_evaluate("mask_list", zero_loc=pixels_to_zero_loc(pixels)))
+    elif tab == "outlier":
+        saxs1d, zero_loc, x_label = outlier_profiles(*outlier)
+        messages.append(model.mask_evaluate("mask_outlier", zero_loc=zero_loc))
+        figure = outlier_figure(saxs1d, x_label)
+    elif tab == "parametrize":
+        rows_ = constraints_from_rows(constraints)
+        if not rows_:
+            raise ValueError("add at least one constraint row")
+        messages.append(model.mask_evaluate("mask_parameter", constraints=rows_))
     else:
-        patch["layout"]["dragmode"] = "pan"
+        raise ValueError(f"unknown tab {tab!r}")
+    return "; ".join(str(m) for m in messages if m), figure
+
+
+@callback(Output(ids.VIEW, "data", allow_duplicate=True), Output(ids.CHANNEL, "value", allow_duplicate=True),
+          Output(ids.MASK_STATUS, "children", allow_duplicate=True), Output(ids.EVALUATED, "data", allow_duplicate=True),
+          Output(ids.OUTLIER_GRAPH, "figure", allow_duplicate=True),
+          Input(ids.MASK_EVALUATE, "n_clicks"),
+          State(ids.MASK_TABS, "value"),
+          State(ids.MASKFILE_PATH, "value"), State(ids.MASKFILE_KEY, "value"),
+          State(ids.BLEMISH_PATH, "value"), State(ids.BLEMISH_KEY, "value"),
+          State(ids.THRESH_LOW_ON, "value"), State(ids.THRESH_LOW, "value"),
+          State(ids.THRESH_HIGH_ON, "value"), State(ids.THRESH_HIGH, "value"),
+          State(ids.DRAW_TABLE, "data"), State(ids.PIXELS, "data"),
+          State(ids.OUTLIER_TARGET, "value"), State(ids.OUTLIER_METHOD, "value"), State(ids.OUTLIER_CUTOFF, "value"),
+          State(ids.OUTLIER_NUM, "value"), State(ids.PARAM_TABLE, "data"), prevent_initial_call=True)
+def mask_evaluate(_n, tab, maskfile, maskfile_key, blemish, blemish_key, low_on, low, high_on, high, rows, pixels,
+                  outlier_target, outlier_method, outlier_cutoff, outlier_num, constraints):
+    """Evaluate the active tab's mask and show it as the preview channel."""
+    if not model.is_ready():
+        return no_update, no_update, "Load a file first.", no_update, no_update
+    try:
+        message, figure = evaluate_tab(
+            tab, maskfile=maskfile, maskfile_key=maskfile_key, blemish=blemish, blemish_key=blemish_key,
+            low_on=low_on, low=low, high_on=high_on, high=high, rows=rows, pixels=pixels,
+            outlier=(outlier_target, outlier_method, outlier_cutoff, outlier_num), constraints=constraints)
+    except Exception as exc:
+        logger.exception("mask evaluate failed")
+        return no_update, no_update, f"Could not evaluate: {exc}", None, no_update
+    return tick(), "preview", f"Evaluated — {message}. Apply to combine it into the working mask.", tab, \
+        figure if figure is not None else no_update
+
+
+@callback(Output(ids.VIEW, "data", allow_duplicate=True), Output(ids.CHANNEL, "value", allow_duplicate=True),
+          Output(ids.MASK_STATUS, "children", allow_duplicate=True), Output(ids.EVALUATED, "data", allow_duplicate=True),
+          Output(ids.PIXELS, "data", allow_duplicate=True), Output(ids.OUTLIER_GRAPH, "figure", allow_duplicate=True),
+          Input(ids.MASK_APPLY, "n_clicks"), State(ids.EVALUATED, "data"),
+          State(ids.OUTLIER_TARGET, "value"), State(ids.OUTLIER_METHOD, "value"), State(ids.OUTLIER_CUTOFF, "value"),
+          State(ids.OUTLIER_NUM, "value"), prevent_initial_call=True)
+def mask_apply(_n, evaluated, outlier_target, outlier_method, outlier_cutoff, outlier_num):
+    """Combine the evaluated mask into the working mask. The Manual tab's list is emptied;
+    the Outlier tab's profiles are recomputed on the new mask."""
+    if not model.is_ready():
+        return no_update, no_update, "Load a file first.", no_update, no_update, no_update
+    if not evaluated:
+        return no_update, no_update, "Evaluate a mask first.", no_update, no_update, no_update
+    pixels, figure = no_update, no_update
+    try:
+        for target in MASK_TAB_TARGETS[evaluated]:
+            model.mask_apply(target)
+        if evaluated == "manual":
+            pixels = []
+        elif evaluated == "outlier":
+            saxs1d, zero_loc, x_label = outlier_profiles(outlier_target, outlier_method, outlier_cutoff, outlier_num)
+            model.mask_evaluate("mask_outlier", zero_loc=zero_loc)
+            figure = outlier_figure(saxs1d, x_label)
+    except Exception as exc:
+        logger.exception("mask apply failed")
+        return no_update, no_update, f"Could not apply: {exc}", no_update, no_update, no_update
+    return tick(), "scattering * mask", f"Applied the {evaluated} mask. {mask_summary()}", None, pixels, figure
+
+
+@callback(Output(ids.VIEW, "data", allow_duplicate=True), Output(ids.CHANNEL, "value", allow_duplicate=True),
+          Output(ids.MASK_STATUS, "children", allow_duplicate=True), Output(ids.EVALUATED, "data", allow_duplicate=True),
+          Input(ids.MASK_UNDO, "n_clicks"), Input(ids.MASK_REDO, "n_clicks"), Input(ids.MASK_RESET, "n_clicks"),
+          prevent_initial_call=True)
+def mask_history(_undo, _redo, _reset):
+    if not model.is_ready():
+        return no_update, no_update, "Load a file first.", no_update
+    action = {ids.MASK_UNDO: "undo", ids.MASK_REDO: "redo", ids.MASK_RESET: "reset"}[ctx.triggered_id]
+    model.mask_action(action)
+    return tick(), "mask", f"Mask {action}. {mask_summary()}", None
+
+
+@callback(Output(ids.MASK_APPLY, "disabled"), Output(ids.MASK_APPLY, "className"), Output(ids.MASK_EVALUATE, "className"),
+          Input(ids.EVALUATED, "data"))
+def apply_state(evaluated):
+    """Apply stands out once a mask was evaluated; Evaluate before."""
+    ready = bool(evaluated)
+    return (not ready, "button small primary" if ready else "button small",
+            "button small" if ready else "button small primary")
+
+
+# ── Files tab ─────────────────────────────────────────────────────────────────────────────────────
+
+def dataset_keys(path) -> tuple[list, str | None, bool]:
+    """``(options, value, disabled)`` of the dataset dropdown for a mask file path."""
+    if not path or not str(path).strip() or not model.is_ready():
+        return [], None, True
+    path = os.path.expanduser(str(path).strip())
+    if path.lower().endswith((".tif", ".tiff")) or not os.path.isfile(path):
+        return [], None, True
+    try:
+        keys = find_hdf_datasets_matching_shape(path, model.shape)
+    except Exception:
+        logger.warning("cannot list the datasets of %s", path, exc_info=True)
+        keys = []
+    value = next((k for k in _PREFERRED_KEYS if k in keys), keys[0] if keys else None)
+    return [{"label": k, "value": k} for k in keys], value, not keys
+
+
+@callback(Output(ids.MASKFILE_KEY, "options"), Output(ids.MASKFILE_KEY, "value"), Output(ids.MASKFILE_KEY, "disabled"),
+          Output(ids.BLEMISH_KEY, "options"), Output(ids.BLEMISH_KEY, "value"), Output(ids.BLEMISH_KEY, "disabled"),
+          Input(ids.MASKFILE_PATH, "value"), Input(ids.BLEMISH_PATH, "value"), Input(ids.LOADED, "data"))
+def mask_file_keys(maskfile, blemish, _loaded):
+    """The datasets of the image's shape in each mask file, /qmap/mask first when present
+    (listed again after a load, since the image's shape may have changed)."""
+    return (*dataset_keys(maskfile), *dataset_keys(blemish))
+
+
+# ── Draw tab ──────────────────────────────────────────────────────────────────────────────────────
+
+@callback(Output(ids.DRAW_TABLE, "data"),
+          Input(ids.IMAGE, "relayoutData"), Input(ids.DRAW_TABLE, "data"), Input(ids.DRAW_CLEAR, "n_clicks"),
+          Input(ids.LOADED, "data"), State(ids.DRAW_MODE, "value"), prevent_initial_call=True)
+def edit_shapes(relayout, rows, _clear, _loaded, mode):
+    """The shape rows after a drawing action on the image (a new, moved, resized or erased
+    shape), an edit of the table (a mode changed, a row deleted: the groups are renumbered),
+    Remove all, or a new file (the shapes belonged to the previous one)."""
+    trigger = ctx.triggered_id
+    if trigger in (ids.DRAW_CLEAR, ids.LOADED):
+        return [] if rows else no_update
+    if trigger == ids.DRAW_TABLE:
+        out = renumber(rows or [])
+        if out == list(rows or []):
+            raise PreventUpdate
+        return out
+    out = rows_after_relayout(relayout, rows or [], mode or "exclusive")
+    if out is None:
+        raise PreventUpdate
+    return out
+
+
+@callback(Output(ids.IMAGE, "figure", allow_duplicate=True), Input(ids.DRAW_TABLE, "data"), prevent_initial_call=True)
+def draw_shapes(rows):
+    patch = Patch()
+    patch["layout"]["shapes"] = layout_shapes(rows or [])
     return patch
 
 
-@callback(
-    Output("drawn-shapes", "data", allow_duplicate=True),
-    Output("detector-image", "figure", allow_duplicate=True),
-    Input("draw-clear-btn", "n_clicks"),
-    prevent_initial_call=True,
-)
-def clear_draw_shapes(n_clicks):
-    """Empty the shapes store and remove shapes from the figure."""
+@callback(Output(ids.IMAGE, "figure", allow_duplicate=True), Input(ids.DRAW_SHAPE, "value"), Input(ids.DRAW_MODE, "value"),
+          prevent_initial_call=True)
+def set_dragmode(shape, mode):
+    """The drag mode of the image follows the shape chosen; the next shape takes the mode's color."""
     patch = Patch()
-    patch["layout"]["shapes"] = []
-    return [], patch
+    patch["layout"]["dragmode"] = DRAGMODES.get(shape or "off", "pan")
+    patch["layout"]["newshape"] = dict(line=SHAPE_STYLE.get(mode or "exclusive"), fillcolor="rgba(255,255,255,0.06)")
+    return patch
 
 
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("draw-eval-btn", "n_clicks"),
-    State("drawn-shapes", "data"),
-    State("draw-mode", "value"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def draw_evaluate(n_clicks, shapes, draw_mode, colormap, log_scale_list):
+# ── Threshold tab ─────────────────────────────────────────────────────────────────────────────────
+
+@callback(Output(ids.THRESH_LOW, "value"), Output(ids.THRESH_HIGH, "value"),
+          Input(ids.THRESH_LOW_PRESET, "value"), Input(ids.THRESH_HIGH_PRESET, "value"), prevent_initial_call=True)
+def threshold_presets(low_preset, high_preset):
+    key = low_preset if ctx.triggered_id == ids.THRESH_LOW_PRESET else high_preset
+    value = THRESHOLD_PRESETS.get(key)
+    if value is None:
+        raise PreventUpdate
+    return (value, no_update) if ctx.triggered_id == ids.THRESH_LOW_PRESET else (no_update, value)
+
+
+@callback(Output(ids.VIEW, "data", allow_duplicate=True), Output(ids.CHANNEL, "value", allow_duplicate=True),
+          Output(ids.MASK_STATUS, "children", allow_duplicate=True), Output(ids.EVALUATED, "data", allow_duplicate=True),
+          Input(ids.MORPH_ERODE, "n_clicks"), Input(ids.MORPH_DILATE, "n_clicks"), Input(ids.MORPH_OPEN, "n_clicks"),
+          Input(ids.MORPH_CLOSE, "n_clicks"), prevent_initial_call=True)
+def morphology(_e, _d, _o, _c):
+    """Erode, dilate, open or close the evaluated threshold candidate (not the working mask,
+    so the change still goes through Apply and can be undone)."""
     if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    if not shapes:
-        return no_update, no_update, "Draw shapes on the image first."
-    from pysimplemask.web.shape_utils import plotly_shapes_to_mask
-    keep_mask = plotly_shapes_to_mask(
-        shapes, model.shape, mode=draw_mode or "exclusive"
-    )
-    # MaskArray.evaluate(arr) expects True where pixels should be masked OUT
-    msg = model.mask_evaluate("mask_draw", arr=np.logical_not(keep_mask))
-    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, f"Draw preview: {msg}"
+        return no_update, no_update, "Load a file first.", no_update
+    name, op = _MORPHOLOGY[ctx.triggered_id]
+    worker = model.mask_kernel.workers["mask_threshold"]
+    if worker.zero_loc is None:
+        return no_update, no_update, "Evaluate the threshold first.", no_update
+    masked = op(~worker.get_mask()).astype(bool)       # the ops act on the masked region, as in the Qt GUI
+    worker.zero_loc = np.array(np.nonzero(masked))
+    model.dset.set_preview(worker.get_mask())
+    return tick(), "preview", f"Threshold candidate after {name}: {worker.describe()}.", "threshold"
 
 
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("draw-apply-btn", "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def draw_apply(n_clicks, colormap, log_scale_list):
+# ── Manual tab ────────────────────────────────────────────────────────────────────────────────────
+
+@callback(Output(ids.PIXELS, "data", allow_duplicate=True), Output(ids.PIXEL_TEXT, "value"),
+          Output(ids.MASK_STATUS, "children", allow_duplicate=True),
+          Input(ids.PIXEL_ADD, "n_clicks"), Input(ids.PIXEL_UPLOAD, "contents"), Input(ids.PIXEL_CLEAR, "n_clicks"),
+          State(ids.PIXEL_UPLOAD, "filename"), State(ids.PIXEL_TEXT, "value"), State(ids.PIXEL_OPTIONS, "value"),
+          State(ids.PIXELS, "data"), prevent_initial_call=True)
+def edit_pixels(_add, contents, _clear, filename, text, options, pixels):
+    options = options or []
+    rowcol, one_based = "rowcol" in options, "onebased" in options
+    if ctx.triggered_id == ids.PIXEL_CLEAR:
+        return [], no_update, no_update
+    try:
+        if ctx.triggered_id == ids.PIXEL_UPLOAD:
+            if not contents:
+                raise PreventUpdate
+            _, b64 = contents.split(",", 1)
+            new = parse_pixel_file(filename or "", base64.b64decode(b64), rowcol=rowcol, one_based=one_based)
+            return add_pixels(pixels, new), no_update, f"{len(new)} pixels read from {filename}."
+        new = parse_pixel_text(text or "", rowcol=rowcol, one_based=one_based)
+    except PreventUpdate:
+        raise
+    except Exception as exc:
+        logger.warning("cannot read the pixel list", exc_info=True)
+        return no_update, no_update, f"Could not read the pixels: {exc}"
+    if not new:
+        return no_update, no_update, "No pixel pairs found in the text."
+    return add_pixels(pixels, new), "", no_update
+
+
+@callback(Output(ids.PIXEL_COUNT, "children"), Output(ids.PIXEL_LIST, "children"), Input(ids.PIXELS, "data"))
+def show_pixels(pixels):
+    n = len(pixels or [])
+    return (f"{n} pixel{'s' if n != 1 else ''} in the list (x, y)." if n else "No pixels in the list.",
+            pixel_list_text(pixels))
+
+
+# ── Outlier tab ───────────────────────────────────────────────────────────────────────────────────
+
+@callback(Output(ids.OUTLIER_NUM_LABEL, "children"), Output(ids.OUTLIER_NUM, "value"), Output("outlier-info", "children"),
+          Input(ids.OUTLIER_TARGET, "value"), Input(ids.OUTLIER_METHOD, "value"), prevent_initial_call=True)
+def outlier_controls(target, method):
+    target = target or "rings"
+    info = OUTLIER_INFO.get((target, method or "percentile"), "")
+    if ctx.triggered_id == ids.OUTLIER_TARGET:
+        return OUTLIER_NUM_LABELS[target], OUTLIER_NUM_DEFAULTS[target], info
+    return no_update, no_update, info
+
+
+# ── Parametrize tab ───────────────────────────────────────────────────────────────────────────────
+
+@callback(Output(ids.PARAM_RANGE, "children"), Output(ids.PARAM_BEGIN, "value"), Output(ids.PARAM_END, "value"),
+          Input(ids.PARAM_MAP, "value"), Input(ids.LOADED, "data"))
+def param_range(name, _loaded):
+    """The range of the chosen map over the unmasked pixels, as the row's default."""
+    if not model.is_ready() or not name or name not in (model.qmap or {}):
+        return "", no_update, no_update
+    xmap = model.qmap[name]
+    mask = model.mask
+    valid = xmap[mask] if mask is not None and mask.any() else xmap
+    vmin, vmax = float(np.nanmin(valid)), float(np.nanmax(valid))
+    unit = (model.qmap_unit or {}).get(name, "")
+    return f"{name} spans {vmin:.7g} to {vmax:.7g} {unit} over the unmasked pixels.", round(vmin, 7), round(vmax, 7)
+
+
+def _renumber_constraints(rows) -> list:
+    out = []
+    for i, row in enumerate(rows or []):
+        row = dict(row)
+        row["group"] = i + 1
+        out.append(row)
+    return out
+
+
+@callback(Output(ids.PARAM_TABLE, "data"), Output(ids.MASK_STATUS, "children", allow_duplicate=True),
+          Input(ids.PARAM_ADD, "n_clicks"), Input(ids.PARAM_UPLOAD, "contents"), Input(ids.PARAM_CLEAR, "n_clicks"),
+          Input(ids.PARAM_TABLE, "data"),
+          State(ids.PARAM_UPLOAD, "filename"), State(ids.PARAM_MAP, "value"), State(ids.PARAM_BEGIN, "value"),
+          State(ids.PARAM_END, "value"), State(ids.PARAM_LOGIC, "value"), prevent_initial_call=True)
+def edit_constraints(_add, contents, _clear, rows, filename, name, begin, end, logic):
+    """Add a row from the fields, load rows from a JSON file (the Qt GUI's format: a list of
+    ``[map, logic, unit, begin, end]``), clear, or renumber after a row was deleted."""
+    rows = list(rows or [])
+    trigger = ctx.triggered_id
+    if trigger == ids.PARAM_CLEAR:
+        return [], no_update
+    if trigger == ids.PARAM_TABLE:
+        out = _renumber_constraints(rows)
+        if out == rows:
+            raise PreventUpdate
+        return out, no_update
+    if trigger == ids.PARAM_UPLOAD:
+        if not contents:
+            raise PreventUpdate
+        try:
+            _, b64 = contents.split(",", 1)
+            loaded = json.loads(base64.b64decode(b64).decode("utf-8"))
+            new = [{"map": r[0], "logic": r[1], "unit": r[2], "begin": float(r[3]), "end": float(r[4])} for r in loaded]
+        except Exception as exc:
+            logger.warning("cannot read the constraints of %s", filename, exc_info=True)
+            return no_update, f"Could not read {filename}: {exc}"
+        return _renumber_constraints(new), f"{len(new)} constraint rows loaded from {filename}."
     if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    model.mask_apply("mask_draw")
-    return _fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK, "Draw mask applied."
+        return no_update, "Load a file first."
+    if not name or begin is None or end is None:
+        return no_update, "Choose a map and give both ends of its range."
+    begin, end = float(begin), float(end)
+    if begin > end:
+        begin, end = end, begin
+    unit = (model.qmap_unit or {}).get(name, "deg" if name in _ANGLE_MAPS else "")
+    rows.append({"map": name, "logic": logic or "AND", "unit": unit, "begin": begin, "end": end})
+    return _renumber_constraints(rows), no_update
 
 
-# ---------------------------------------------------------------------------
-# Manual pixel list
-# ---------------------------------------------------------------------------
-
-
-def _parse_pixel_text(text: str) -> np.ndarray | None:
-    """Parse 'row col\\nrow col\\n...' into shape (2, N) int array or None."""
-    rows, cols = [], []
-    for line in (text or "").strip().splitlines():
-        parts = line.split()
-        if len(parts) >= 2:
-            try:
-                rows.append(int(parts[0]))
-                cols.append(int(parts[1]))
-            except ValueError:
-                pass
-    if not rows:
-        return None
-    return np.array([rows, cols])
-
-
-@callback(
-    Output("manual-pixels", "value"),
-    Input("manual-upload", "contents"),
-    State("manual-upload", "filename"),
-    prevent_initial_call=True,
-)
-def load_manual_file(contents, filename):
-    """Decode uploaded file and put its text into the textarea."""
-    if contents is None:
-        return no_update
-    _, b64 = contents.split(",", 1)
-    decoded = base64.b64decode(b64).decode("utf-8", errors="replace")
-    return decoded
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("manual-eval-btn", "n_clicks"),
-    State("manual-pixels", "value"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def manual_evaluate(n_clicks, pixel_text, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    zero_loc = _parse_pixel_text(pixel_text)
-    if zero_loc is None:
-        return no_update, no_update, "No valid 'row col' pairs found."
-    msg = model.mask_evaluate("mask_list", zero_loc=zero_loc)
-    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, f"Manual preview: {msg}"
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("manual-apply-btn", "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def manual_apply(n_clicks, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    model.mask_apply("mask_list")
-    return _fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK, "Manual mask applied."
-
-
-# ---------------------------------------------------------------------------
-# Outlier removal
-# ---------------------------------------------------------------------------
-
-
-@callback(
-    Output("outlier-param-label", "children"),
-    Output("outlier-param", "value"),
-    Input("outlier-target", "value"),
-    prevent_initial_call=True,
-)
-def update_outlier_label(target):
-    if target == "rings":
-        return "Num rings:", 180
-    return "Box size (px):", 32
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("outlier-eval-btn", "n_clicks"),
-    State("outlier-target", "value"),
-    State("outlier-method", "value"),
-    State("outlier-cutoff", "value"),
-    State("outlier-param", "value"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def outlier_evaluate(n_clicks, target, method, cutoff, param,
-                     colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    cutoff = float(cutoff) if cutoff is not None else 3.0
-    param_int = int(param) if param is not None else 180
-    method = method or "percentile"
-    if target == "rings":
-        _, zero_loc = model.compute_saxs1d(
-            method=method, cutoff=cutoff, num=param_int
-        )
-    else:
-        _, zero_loc = model.compute_adjacent_saxs1d(
-            method=method, cutoff=cutoff, box_size=param_int
-        )
-    msg = model.mask_evaluate("mask_outlier", zero_loc=zero_loc)
-    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, f"Outlier preview: {msg}"
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("outlier-apply-btn", "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def outlier_apply(n_clicks, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    model.mask_apply("mask_outlier")
-    return _fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK, "Outlier mask applied."
-
-
-# ---------------------------------------------------------------------------
-# Parametrize — constraint store, row renderer, evaluate, apply
-# ---------------------------------------------------------------------------
-
-
-@callback(
-    Output("param-constraints", "data"),
-    Input("param-add-btn", "n_clicks"),
-    Input("param-remove-btn", "n_clicks"),
-    State("param-constraints", "data"),
-    prevent_initial_call=True,
-)
-def update_param_constraints(add, remove, current):
-    constraints = list(current or [])
-    if ctx.triggered_id == "param-add-btn":
-        constraints.append({"xmap": None, "logic": "AND", "vmin": None, "vmax": None})
-    elif ctx.triggered_id == "param-remove-btn" and constraints:
-        constraints.pop()
-    return constraints
-
-
-@callback(
-    Output("param-rows", "children"),
-    Input("param-constraints", "data"),
-    Input("model-loaded", "data"),
-    prevent_initial_call=False,
-)
-def render_param_rows(constraints, _model_loaded):
-    """Re-render constraint rows; xmap options from model.qmap after load."""
-    from dash import dcc as _dcc
-    xmap_options = (
-        [{"label": k, "value": k} for k in model.qmap.keys()]
-        if model.is_ready()
-        else []
-    )
-    rows = []
-    for i, c in enumerate(constraints or []):
-        rows.append(html.Div(
-            style={"display": "flex", "gap": "2px", "marginBottom": "2px"},
-            children=[
-                _dcc.Dropdown(
-                    id={"type": "param-xmap",  "index": i},
-                    options=xmap_options,
-                    value=c.get("xmap"),
-                    clearable=False,
-                    placeholder="map",
-                    style={"flex": "2", "fontSize": "11px"},
-                ),
-                _dcc.Dropdown(
-                    id={"type": "param-logic", "index": i},
-                    options=["AND", "OR", "NOT"],
-                    value=c.get("logic", "AND"),
-                    clearable=False,
-                    style={"flex": "1", "fontSize": "11px"},
-                ),
-                _dcc.Input(
-                    id={"type": "param-vmin",  "index": i},
-                    type="number",
-                    value=c.get("vmin"),
-                    placeholder="min",
-                    style={"flex": "1", "fontSize": "11px"},
-                ),
-                _dcc.Input(
-                    id={"type": "param-vmax",  "index": i},
-                    type="number",
-                    value=c.get("vmax"),
-                    placeholder="max",
-                    style={"flex": "1", "fontSize": "11px"},
-                ),
-            ],
-        ))
-    return rows
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("param-eval-btn", "n_clicks"),
-    State({"type": "param-xmap",  "index": ALL}, "value"),
-    State({"type": "param-logic", "index": ALL}, "value"),
-    State({"type": "param-vmin",  "index": ALL}, "value"),
-    State({"type": "param-vmax",  "index": ALL}, "value"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def param_evaluate(n_clicks, xmaps, logics, vmins, vmaxs, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    if not xmaps:
-        return no_update, no_update, "Add at least one constraint row."
-    angle_maps = {"phi", "chi", "alpha"}
-    constraints = []
-    for xmap, logic, vmin, vmax in zip(xmaps, logics, vmins, vmaxs):
-        if xmap is None or vmin is None or vmax is None:
-            continue
-        unit = "deg" if xmap in angle_maps else ""
-        constraints.append([xmap, logic or "AND", unit, float(vmin), float(vmax)])
+@callback(Output(ids.PARAM_DOWNLOAD, "data"), Input(ids.PARAM_SAVE, "n_clicks"), State(ids.PARAM_TABLE, "data"),
+          prevent_initial_call=True)
+def save_constraints(_n, rows):
+    constraints = constraints_from_rows(rows)
     if not constraints:
-        return no_update, no_update, "Fill in all constraint fields."
-    msg = model.mask_evaluate("mask_parameter", constraints=constraints)
-    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, f"Param preview: {msg}"
-
-
-@callback(
-    Output("detector-image", "figure", allow_duplicate=True),
-    Output("display-channel", "value", allow_duplicate=True),
-    Output("mask-status", "children", allow_duplicate=True),
-    Input("param-apply-btn", "n_clicks"),
-    State("colormap", "value"),
-    State("log-scale", "value"),
-    prevent_initial_call=True,
-)
-def param_apply(n_clicks, colormap, log_scale_list):
-    if not model.is_ready():
-        return no_update, no_update, "Load a file first."
-    model.mask_apply("mask_parameter")
-    return _fig(_SCAT_MASK, colormap, log_scale_list), _SCAT_MASK, "Param mask applied."
+        raise PreventUpdate
+    return dcc.send_string(json.dumps(constraints, indent=4), "mask_constraints.json")

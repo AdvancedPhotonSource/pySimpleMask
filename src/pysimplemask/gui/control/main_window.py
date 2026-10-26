@@ -29,7 +29,11 @@ from PySide6.QtWidgets import (
 from pyqtgraph.Qt import QtCore
 
 from pysimplemask import __version__
-from pysimplemask.core.io import load_pixel_list, text_to_array
+from pysimplemask.core.io import (
+    find_hdf_datasets_matching_shape,
+    load_pixel_list,
+    text_to_array,
+)
 from pysimplemask.core.model import SimpleMaskModel
 from pysimplemask.core.partition import least_multiple
 from pysimplemask.core.reader.base_reader import DISPLAY_FIELD
@@ -71,36 +75,14 @@ PVMAP = {
 }
 
 
+def _find_hdf_datasets_matching_shape(fname, target_shape, max_depth=5):
+    """HDF5 dataset paths in *fname* whose shape matches *target_shape* (H, W) or a
+    (1, H, W) stack of it; shared with the web interface through ``core.io``."""
+    return find_hdf_datasets_matching_shape(fname, target_shape, max_depth=max_depth)
+
+
 # Maps MaskWidget tab index → mask target(s) applied by btn_mask_apply.
 # Tab 0 (Blemish/Files) applies both; an unevaluated worker is a safe no-op.
-def _find_hdf_datasets_matching_shape(fname, target_shape, max_depth=5):
-    """Return HDF5 dataset paths whose shape matches target_shape (H, W).
-
-    Also matches (1, H, W) stacks.  Traverses at most *max_depth* group levels.
-    """
-    import h5py
-    h, w = target_shape
-    matching = []
-
-    def _visit(group, depth):
-        if depth > max_depth:
-            return
-        for key in group:
-            obj = group[key]
-            if isinstance(obj, h5py.Dataset):
-                s = obj.shape
-                if s == (h, w) or (
-                    len(s) == 3 and s[0] == 1 and s[1] == h and s[2] == w
-                ):
-                    matching.append(obj.name)
-            elif isinstance(obj, h5py.Group):
-                _visit(obj, depth + 1)
-
-    with h5py.File(fname, "r") as f:
-        _visit(f, 0)
-    return matching
-
-
 _APPLY_TIP_READY = "Apply the evaluated mask for the currently active tab into the working mask"
 _APPLY_TIP_DISABLED = "Evaluate a mask first — Apply will become available after Evaluate"
 

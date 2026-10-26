@@ -173,13 +173,40 @@ m.compute_partition(mode="q-phi", use_groupindex_for_subpartition=True,
 ## Web Viewer
 
 ```bash
-pysimplemask web                     # start the Dash web server (default port 8050)
-pysimplemask web --port 8080
+pip install "pysimplemask[web]"
+pysimplemask web                        # serve on http://127.0.0.1:8050, browsing the current folder
+pysimplemask web --path /data/run42     # open the file browser on a folder (or pre-fill a file)
+pysimplemask web --host 0.0.0.0 --port 8080   # reachable from other machines (no authentication)
 ```
 
-Open `http://localhost:8050` in a browser. The web viewer exposes the same mask
-and partition workflow as the desktop GUI, including all six mask tabs, four
-partition modes, and partition/mask save.
+The web viewer is the Qt GUI's workflow in a browser, Qt-free, over the same
+`SimpleMaskModel`: three resizable columns under a top bar.
+
+- **Data** (left) — a folder browser (filter, newest first, click a file to pick it),
+  the reader, frame range and optional metadata file, Load or upload a file from the
+  browser; every metadata value as an editable field with Update parameters, Swap X/Y,
+  Go to max and Find center (with an optional beamstop diameter).
+- **Image** (center) — any display channel (scattering, scattering × mask, mask, the
+  dynamic/static partition, the preview, every geometry map, and the raw frames of a
+  multi-frame HDF5 file with a frame/average browser), color map, log/linear scale,
+  percentile contrast, color bar, beam-center crosshair, and a click mode that moves the
+  beam center or adds pixels to the manual list. The readout shows the pixel, its
+  intensity, mask state, partition bins and q/φ under the cursor.
+- **Mask** (right) — one Evaluate / Apply / Undo / Redo / Reset bar over the six tabs:
+  Files (mask and blemish files, HDF5 datasets of the image's shape listed), Draw
+  (rectangles, ellipses and polygons drawn on the image, editable, exclusive or
+  inclusive, each inclusive shape a numbered group), Threshold (with type presets and
+  erode/dilate/open/close of the candidate), Manual (typed, uploaded or clicked pixels,
+  with the similar-intensity neighbors), Outlier (rings or boxes, with the profile plot),
+  Parametrize (geometry constraints as a table, saved and loaded as JSON).
+- **Partition** — q-φ, x-y mesh, ellipse and general (GIXS) modes, static bins kept a
+  multiple of the dynamic ones, and group-index sub-partitioning from the Parametrize
+  rows or the inclusive drawn shapes.
+- **Output** — save the qmap (.hdf), the mask (.tif) and the summary report (.pdf) next
+  to the data, download them to the browser, or preview the report in the page.
+
+The server holds one model for one user (a local tool). Listening on `127.0.0.1`, it
+answers only to loopback host names; `--host 0.0.0.0` opens it to the network.
 
 ## CLI Tools
 

@@ -194,9 +194,10 @@ def main() -> None:
     p_web.add_argument("--port", type=int, default=8050,
                        help="Port number (default: 8050).")
     p_web.add_argument("--path", default=None,
-                       help="Pre-populate the file-path field.")
+                       help="Folder the file browser opens on, or a data file to "
+                            "pre-fill (default: the current directory).")
     p_web.add_argument("--debug", action="store_true",
-                       help="Enable Dash debug/hot-reload mode.")
+                       help="Enable Dash debug/hot-reload mode (loopback only).")
 
     # ── build ─────────────────────────────────────────────────────────────────
     p_build = subparsers.add_parser(

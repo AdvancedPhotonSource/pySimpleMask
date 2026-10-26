@@ -10,24 +10,27 @@ is raw detector data in many formats (HDF5, IMM, Rigaku 500k/3M binary, RigakuEx
 TIFF, Timepix); output is a TIFF mask and a Nexus/XPCS-compatible HDF5 partition file.
 
 It is split into a **Qt-free `core/`** (the masking/partition engine, usable headless from
-Python scripts) and a **PySide6 + pyqtgraph `gui/`** (view/model/control). `import
-pysimplemask` pulls in **no Qt** — the GUI is imported lazily only when launched.
+Python scripts), a **PySide6 + pyqtgraph `gui/`** (view/model/control) and a **Dash `web/`**
+app (the same workflow in a browser, Qt-free). `import pysimplemask` pulls in **no Qt** — the
+GUI is imported lazily only when launched.
 
 ## Environment & commands
 
 Use the project conda environment for all test/development work:
 
 ```bash
-/local/MQICHU/envs/l2606_simplemask_refact/bin/<tool>     # python, pytest, ruff, mypy, pysimplemask
-# or: conda activate l2606_simplemask_refact
+/local/MQICHU/envs/l2604_xpcs/bin/<tool>     # python, pytest, ruff, pysimplemask (the web-enhance worktree)
+# or: conda activate l2604_xpcs
+# (other worktrees use /local/MQICHU/envs/l2606_simplemask_refact)
 ```
 
-This env has the dev tools (pytest, ruff, mypy) and an editable install of the package
-bound to *this* checkout. If `import pysimplemask` ever resolves elsewhere (the editable
-`.pth` once pointed at a sibling `pySimpleMask-refactor` path), reinstall from the repo root:
+This env has the dev tools (pytest, ruff) and the web extra (dash, plotly, flask), with an
+editable install of the package bound to *this* checkout. If `import pysimplemask` ever
+resolves elsewhere (the editable `.pth` once pointed at a sibling `pySimpleMask-refactor`
+path), reinstall from the repo root:
 
 ```bash
-/local/MQICHU/envs/l2606_simplemask_refact/bin/pip install -e ".[dev]"
+/local/MQICHU/envs/l2604_xpcs/bin/pip install -e ".[dev,web]"
 ```
 
 Common commands (prefix each with the env's `bin/` or activate the env first):
@@ -37,6 +40,7 @@ pysimplemask                       # launch the GUI (needs an X11/Wayland displa
 pysimplemask --path /data/dir      # launch with a starting directory
 pysimplemask-combine-qmaps a.h5 b.h5 out.h5   # merge two qmap HDF5 files
 pysimplemask report qmap.h5 -o report.png     # generate PDF/PNG report from qmap
+pysimplemask web --path /data/dir  # the Dash web app on http://127.0.0.1:8050 (needs the [web] extra)
 
 
 make test                          # pytest tests   (or: pytest tests)
@@ -62,7 +66,10 @@ m.save_partition("out.hdf"); m.save_mask("mask.tif")
 **Tests** live in `tests/core/` (synthetic fixtures, no external data): `reader/` (52),
 plus io, rasterize, partition helpers, find-center, outlier removal, and a headless model
 test asserting `import pysimplemask` stays Qt-free. `tests/gui/` has offscreen GUI
-regression tests (find-center button path, update_parameters). 103 tests total.
+regression tests (find-center button path, update_parameters). `tests/web/` calls the Dash
+callbacks directly on the model singleton with a synthetic file (`conftest.set_trigger`
+fakes the triggering component) and checks the layout, figures, shapes and helpers; it
+skips without dash.
 Verify GUI changes by launching, or with an offscreen construct smoke
 (`QT_QPA_PLATFORM=offscreen`).
 
@@ -131,6 +138,32 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   `SimpleMaskModel`, renders `dset.data_display`, handles mouse/ROI input. GUI settings
   persist to `~/.pysimplemask/config.json`. `gui/app.py::main_gui()` is the entry point.
 
+**`web/` — Dash app, Qt-free** (`src/pysimplemask/web/`, `pysimplemask web`)
+- `server.py` — the Flask + Dash `app`, the `model` singleton (one user), `configure(path,
+  host)` (registers the layout and callbacks, restricts the Host header to loopback names
+  unless bound to 0.0.0.0), `run_web`/`main_web`.
+- `layout.py` — the shell, built for every page load from the model: top bar, data column
+  (folder browser, load, metadata fields, beam-center tools), image panel, tools column
+  (`mask_layout.mask_card`, `partition_layout.partition_card`/`output_card`). `ids.py`
+  names every component and store; `widgets.py` the shared pieces; the look is
+  `assets/style.css` (tokens on `:root`, Dash 4's `--Dash-*` variables, one 30 px control
+  height, Inter bundled as `assets/inter-ui.woff2`), `assets/layout.js` drags the column
+  gutters, `assets/inputs.js` clamps typed numbers.
+- Callbacks: `callbacks.py` (browse, load/upload, metadata, beam center, click modes, the
+  image and readout), `mask_callbacks.py` (one Evaluate/Apply/Undo/Redo/Reset bar dispatching
+  on the active tab like the Qt GUI, plus the six tabs), `partition_callbacks.py` (compute
+  with `least_multiple` write-back, group-index checkbox, save/download/report). Actions
+  write a new value (`state.tick`) to the `VIEW` store (and `META` when the metadata
+  changed); `draw_image` is the figure's only owner and the Draw tab only patches its
+  shapes and drag mode. Morphology edits the threshold worker's candidate, never the
+  working mask, so it stays undoable.
+- `figures.py` (the image as a server-colored PNG `go.Image` with a color-bar trace, the
+  outlier profiles), `shapes.py` (the Draw table rows ⇄ Plotly `relayoutData` and
+  `layout.shapes`, rows → `RoiPolygon` with group indices), `browse.py` (folder listing),
+  `info.py` (metadata rows, channels, readout), `pixels.py` (manual pixel parsing).
+- Core helpers added for it: `core/raw_frames.py` (count/read raw frames of a multi-frame
+  HDF5 file) and `core/io.find_hdf_datasets_matching_shape` (also used by the GUI).
+
 To add a beamline: add a branch in `core/reader/__init__.get_reader` plus a `FileReader`
 subclass under `core/reader/beamlines/`.
 
@@ -157,3 +190,6 @@ When changing partition output, keep the dynamic/static pair and the
   kernel's qmap. Don't recompute geometry inline elsewhere.
 - `view/ui_mask.py` is generated and excluded from ruff. Edit `view/mask.ui` in Qt
   Designer, run `make ui`, then wire new widgets in `control/main_window.py`.
+- Keep `web/` Qt-free too (`tests/web/test_web_import.py` checks it) and keep every change
+  of the model behind an action that writes `VIEW`/`META`, so the image and metadata
+  redraw; give new components an id in `web/ids.py`.
