@@ -53,7 +53,8 @@ def test_add_build_args_produces_same_defaults_as_build_qmap_args():
 
 
 def test_main_no_subcommand_launches_gui(monkeypatch):
-    """pysimplemask with no subcommand calls main_gui."""
+    """pysimplemask with no subcommand calls main_gui, with no path: the cwd
+    it then starts in is not a folder that --path named."""
     pytest.importorskip("PySide6")  # the patched module imports Qt
     monkeypatch.setattr(sys, "argv", ["pysimplemask"])
     mock_gui = MagicMock(return_value=0)
@@ -63,7 +64,7 @@ def test_main_no_subcommand_launches_gui(monkeypatch):
             cli.main()
         except SystemExit:
             pass
-    mock_gui.assert_called_once()
+    mock_gui.assert_called_once_with(None)
 
 
 def test_main_gui_subcommand_passes_path(monkeypatch, tmp_path):

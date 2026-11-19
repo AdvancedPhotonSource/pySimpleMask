@@ -9,7 +9,11 @@ dispatch (``get_reader``), and the error-swallowing handler (``get_handler``).
 import numpy as np
 import pytest
 
-from pysimplemask.core.file_handler import get_handler
+from pysimplemask.core.file_handler import (
+    find_dataset,
+    get_handler,
+    looks_like_dataset,
+)
 from pysimplemask.core.reader import get_reader
 from pysimplemask.core.reader.beamlines.aps_8idi import APS8IDIReader
 from pysimplemask.core.reader.beamlines.aps_9idd import APS9IDDReader
@@ -256,3 +260,126 @@ def test_native_files_metadata_is_fake(tmp_path):
     for key in ("beam_center_x", "beam_center_y", "energy", "pixel_size",
                 "detector_distance", "swing_angle_horizontal", "swing_angle_vertical"):
         assert key in meta, f"Missing required metadata key: {key}"
+
+
+# ---------------------------------------------------------------------------
+# looks_like_dataset / find_dataset: the dataset of a folder, without loading
+# ---------------------------------------------------------------------------
+
+_STACK = np.zeros((2, 4, 5), dtype=np.uint16)
+
+
+def _tiff(tmp_path):
+    import tifffile
+
+    path = tmp_path / "img.tif"
+    tifffile.imwrite(str(path), np.ones((8, 8), dtype=np.float32))
+    return str(path)
+
+
+def _text(tmp_path, name):
+    path = tmp_path / name
+    path.write_text("not a dataset, whatever its name")
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda fx: fx("make_hdf")(_STACK, name="scan.h5"),
+        lambda fx: fx("make_hdf")(_STACK, name="scan.hdf"),
+        lambda fx: fx("make_hdf")(_STACK[0], name="image.h5"),   # a single image
+        lambda fx: fx("make_rigaku")([(0, 0, 0, 1)]),
+        lambda fx: fx("make_rigaku_3m")({i: [(0, 0, 0, 1)] for i in range(6)}),
+        lambda fx: fx("make_rigaku_extend")([(0, 0, 0, 1)]),
+        lambda fx: fx("make_imm")(np.ones((2, 2, 3), dtype=np.uint16)),
+        lambda fx: _tiff(fx("tmp_path")),
+        # a result file is one whatever its extension, as in get_handler
+        lambda fx: fx("make_xpcs_result")(name="result.hdf5"),
+    ],
+    ids=["h5", "hdf", "single-image", "rigaku", "rigaku-3m", "rigaku-extend",
+         "imm", "tiff", "xpcs-result"],
+)
+def test_looks_like_dataset(request, make):
+    assert looks_like_dataset(make(request.getfixturevalue))
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda fx: _text(fx("tmp_path"), "notes.txt"),
+        # the extension of a dataset, the content of none
+        lambda fx: _text(fx("tmp_path"), "scan.h5"),
+        lambda fx: _text(fx("tmp_path"), "img.tif"),
+        lambda fx: fx("make_rigaku")([]),   # an empty .bin
+        lambda fx: fx("make_h5_fields")({"/entry/instrument/energy": 10.0}, name="scan.h5"),
+        # a stack, but under a name that no format loader takes
+        lambda fx: fx("make_hdf")(_STACK, name="scan.nxs"),
+        # the sidecar is never the data file, even if it held a stack
+        lambda fx: fx("make_hdf")(_STACK, name="scan_metadata.hdf"),
+        lambda fx: fx("make_nexus_8idi")()[0],
+    ],
+    ids=["text", "text-named-h5", "text-named-tif", "empty-bin", "hdf-without-data",
+         "stack-with-unknown-extension", "stack-named-as-sidecar", "metadata-sidecar"],
+)
+def test_looks_like_dataset_rejects(request, make):
+    assert not looks_like_dataset(make(request.getfixturevalue))
+
+
+def test_looks_like_dataset_reads_no_frame(make_hdf, monkeypatch):
+    path = make_hdf(_STACK)
+
+    def read(self, key):
+        raise AssertionError("frames were read")
+
+    import h5py
+
+    monkeypatch.setattr(h5py.Dataset, "__getitem__", read)
+    assert looks_like_dataset(path)
+
+
+def test_find_dataset_returns_the_first_file_that_looks_like_one(tmp_path, make_hdf):
+    _text(tmp_path, "a_notes.txt")
+    make_hdf(_STACK, name="b_metadata.hdf")
+    first = make_hdf(_STACK, name="c.h5")
+    make_hdf(_STACK, name="d.h5")
+    assert find_dataset(str(tmp_path)) == first
+
+
+def test_find_dataset_in_a_raw_data_folder(tmp_path, make_hdf, make_nexus_8idi):
+    """The data file and its sidecar, as the beamline writes them."""
+    make_nexus_8idi(name="A001_metadata.hdf")
+    data = make_hdf(_STACK, name="A001.h5")
+    assert find_dataset(str(tmp_path)) == data
+
+
+def test_find_dataset_does_not_look_into_subfolders(tmp_path):
+    import h5py
+
+    sub = tmp_path / "scan_0001"
+    sub.mkdir()
+    with h5py.File(sub / "scan.h5", "w") as h:
+        h["/entry/data/data"] = _STACK
+    _text(tmp_path, "notes.txt")
+    assert find_dataset(str(tmp_path)) is None
+    assert find_dataset(str(sub)) == str(sub / "scan.h5")
+
+
+def test_find_dataset_does_not_search_a_folder_of_more_than_ten_files(tmp_path, make_hdf):
+    data = make_hdf(_STACK, name="scan.h5")
+    for i in range(9):
+        _text(tmp_path, f"notes_{i}.txt")
+    for i in range(12):   # subfolders are not files
+        (tmp_path / f"sub_{i}").mkdir()
+    assert find_dataset(str(tmp_path)) == data   # ten files
+
+    _text(tmp_path, "one_more.txt")
+    assert find_dataset(str(tmp_path)) is None   # eleven
+    assert find_dataset(str(tmp_path), max_files=11) == data
+
+
+def test_find_dataset_without_a_dataset(tmp_path):
+    assert find_dataset(str(tmp_path)) is None   # an empty folder
+    _text(tmp_path, "notes.txt")
+    assert find_dataset(str(tmp_path)) is None
+    assert find_dataset(str(tmp_path / "missing")) is None

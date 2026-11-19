@@ -34,7 +34,7 @@ Common commands (prefix each with the env's `bin/` or activate the env first):
 
 ```bash
 pysimplemask                       # launch the GUI (needs an X11/Wayland display)
-pysimplemask --path /data/dir      # launch with a starting directory
+pysimplemask --path /data/dir      # launch with a starting directory; its dataset is put in the fname box, not loaded
 pysimplemask --path /data/scan.h5  # launch and load that dataset (a file that fails to load: start in its directory)
 pysimplemask-combine-qmaps a.h5 b.h5 out.h5   # merge two qmap HDF5 files
 pysimplemask report qmap.h5 -o report.png     # generate PDF/PNG report from qmap
@@ -86,6 +86,11 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   (`dset`), `qmap`, `mask`, `mask_kernel`, and draw-ROI list. Orchestrates
   read_data → mask → qmap → partition → save. No widget handles; produces plain numpy.
 - `file_handler.get_handler(beamline, fname)` / `reader/` — see Readers below.
+  `file_handler.find_dataset(folder, max_files=10)` is what `--path <folder>` selects:
+  the first file directly in the folder (name order, no subfolders) that
+  `looks_like_dataset` — a look at the name and at what locates the data, no frame
+  read; `*_metadata.hdf` sidecars never qualify. A folder of more than `max_files`
+  files is not searched.
 - `qmap.py` — pure, `lru_cache`d geometry. `compute_qmap(stype, metadata)` →
   `compute_transmission_qmap` / `compute_reflection_qmap`, per-pixel `q/phi/x/y` maps via
   3D rotation matrices (swing angles). Reflection: the beam-center→specular line is the

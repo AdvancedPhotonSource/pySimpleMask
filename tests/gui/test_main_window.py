@@ -2008,7 +2008,7 @@ def test_work_dir_defaults_to_cwd_when_no_path(qapp, tmp_path, monkeypatch):
 
 def _launch_gui(qapp, path):
     """A window launched with ``--path path``, after the first turn of the
-    event loop, which loads the file that ``path`` names."""
+    event loop, which loads the file that ``path`` names (a folder: nothing)."""
     gui = SimpleMaskGUI(path=str(path))
     gui.comboBox_beamline.setCurrentText("APS_8IDI")   # not what the config file left selected
     qapp.processEvents()
@@ -2058,3 +2058,66 @@ def test_launch_path_to_a_file_that_is_no_dataset_opens_its_folder(
     assert gui.fname.text() == ""
     assert gui.work_dir == str(tmp_path)
     assert gui._dialog_dir() == str(tmp_path)
+
+
+def _write_stack(path, num_frames=3):
+    with h5py.File(path, "w") as h:
+        h["/entry/data/data"] = np.ones((num_frames, 24, 32), dtype=np.float32)
+
+
+def test_launch_path_to_a_folder_selects_its_dataset_without_loading(qapp, tmp_path):
+    _write_text_file(tmp_path / "notes.txt")
+    _write_metadata_sidecar(tmp_path / "scan_metadata.hdf")
+    _write_stack(tmp_path / "scan.h5", num_frames=3)
+
+    with patch.object(QFileDialog, "exec", side_effect=AssertionError("no dialog")):
+        gui = _launch_gui(qapp, tmp_path)
+
+    assert gui.fname.text() == str(tmp_path / "scan.h5")
+    assert not gui.sm.is_ready()   # selected for the Load button, not loaded
+    assert gui.spinBox_num_frames.value() == 3   # its frames, as for a browsed file
+    assert gui.work_dir == str(tmp_path)
+
+    assert gui.load()   # what the Load button does
+    assert gui.sm.dset.fname == str(tmp_path / "scan.h5")
+
+
+def _dataset_in_a_subfolder(folder):
+    (folder / "scan_0001").mkdir()
+    _write_stack(folder / "scan_0001" / "scan.h5")
+
+
+def _dataset_among_eleven_files(folder):
+    _write_stack(folder / "scan.h5")
+    for i in range(10):
+        _write_text_file(folder / f"notes_{i}.txt")
+
+
+def _no_dataset(folder):
+    _write_text_file(folder / "notes.txt")
+    _write_metadata_sidecar(folder / "scan_metadata.hdf")
+
+
+@pytest.mark.parametrize(
+    "fill", [_dataset_in_a_subfolder, _dataset_among_eleven_files, _no_dataset]
+)
+def test_launch_path_to_a_folder_without_a_dataset_to_select(qapp, tmp_path, fill):
+    fill(tmp_path)
+
+    gui = _launch_gui(qapp, tmp_path)
+
+    assert gui.fname.text() == ""
+    assert not gui.sm.is_ready()
+    assert gui.work_dir == str(tmp_path)
+
+
+def test_launch_without_path_selects_nothing_in_the_cwd(qapp, tmp_path, monkeypatch):
+    """Only a folder that ``--path`` names is searched."""
+    _write_stack(tmp_path / "scan.h5")
+    monkeypatch.chdir(tmp_path)
+
+    gui = SimpleMaskGUI()
+    qapp.processEvents()
+
+    assert gui.work_dir == str(tmp_path)
+    assert gui.fname.text() == ""

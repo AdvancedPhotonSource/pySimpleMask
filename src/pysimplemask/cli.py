@@ -171,8 +171,8 @@ def main() -> None:
     # Top-level --path for backward compatibility (pysimplemask --path PATH)
     parser.add_argument(
         "--path", "-p", default=None, metavar="PATH",
-        help="GUI starting directory, or a dataset file to load "
-             "(shortcut for 'gui --path PATH').",
+        help="GUI starting directory (its dataset is selected), or a dataset "
+             "file to load (shortcut for 'gui --path PATH').",
     )
 
     subparsers = parser.add_subparsers(dest="subcommand")
@@ -184,7 +184,9 @@ def main() -> None:
     p_gui.add_argument(
         "--path", "-p", default=None, metavar="PATH",
         help="Starting directory (defaults to cwd), or a dataset file to load "
-             "at launch. A file that is not a dataset stands for its folder.",
+             "at launch. A file that is not a dataset stands for its folder. "
+             "The first dataset among the files of a directory is selected, "
+             "not loaded; a directory of more than 10 files is not searched.",
     )
 
     # ── web ──────────────────────────────────────────────────────────────────
@@ -269,14 +271,15 @@ def main() -> None:
 
     # ── dispatch ──────────────────────────────────────────────────────────────
     if args.subcommand is None or args.subcommand == "gui":
-        path = getattr(args, "path", None) or os.getcwd()
         try:
             from pysimplemask.gui.app import main_gui
         except ModuleNotFoundError as exc:
             if exc.name and exc.name.split(".")[0] in ("PySide6", "shiboken6", "pyqtgraph"):
                 parser.error(f"the desktop app needs the gui extra ({exc.name} is missing): pip install 'pysimplemask[gui]'")
             raise
-        sys.exit(main_gui(path))
+        # None without --path: the GUI then starts in the cwd, and looks for a
+        # dataset only in a folder that --path names
+        sys.exit(main_gui(args.path))
 
     elif args.subcommand == "web":
         from pysimplemask.web.server import run_web

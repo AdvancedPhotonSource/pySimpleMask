@@ -27,6 +27,8 @@ __all__ = [
 
 # Rigaku 3M ships six module files ending in .bin.000 ... .bin.005
 _RIGAKU_3M_ENDINGS = tuple(f".bin.00{i}" for i in range(6))
+HDF_ENDINGS = (".h5", ".hdf")
+TIMEPIX_ENDINGS = (".tpx", ".tpx.000")
 
 
 def _load_timepix(fname):
@@ -62,10 +64,10 @@ def get_format_loader(fname, **kwargs):
     if fname.endswith(".imm"):
         logger.info("IMM dataset")
         return ImmDataset(fname, **kwargs)
-    if fname.endswith((".h5", ".hdf")):
+    if fname.endswith(HDF_ENDINGS):
         logger.info("APS HDF dataset")
         return HdfDataset(fname, **kwargs)
-    if fname.endswith((".tpx", ".tpx.000")):
+    if fname.endswith(TIMEPIX_ENDINGS):
         logger.info("Timepix dataset")
         return _load_timepix(fname)
     raise ValueError(f"unsupported dataset file: {fname}")

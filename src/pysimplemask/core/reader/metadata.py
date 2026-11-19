@@ -11,6 +11,10 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+# A raw data folder holds the data file(s) plus this companion metadata
+# sidecar, which is never the data file to load.
+METADATA_SUFFIX = "_metadata.hdf"
+
 
 class InvalidMetadataError(ValueError):
     """Metadata was read but cannot be used (e.g. an unsupported geometry).
@@ -84,7 +88,7 @@ def find_metadata_file(fname):
     Raises:
         FileNotFoundError: If no metadata file is present.
     """
-    pattern = os.path.join(os.path.dirname(fname), "*_metadata.hdf")
+    pattern = os.path.join(os.path.dirname(fname), "*" + METADATA_SUFFIX)
     matches = sorted(glob.glob(pattern))
     if not matches:
         raise FileNotFoundError(f"no *_metadata.hdf found in the folder of {fname}")

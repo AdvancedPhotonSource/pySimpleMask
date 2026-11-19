@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from pyqtgraph.Qt import QtCore
 
 from pysimplemask import __version__
+from pysimplemask.core.file_handler import find_dataset
 from pysimplemask.core.io import load_pixel_list, text_to_array
 from pysimplemask.core.mask import is_periodic_angle_map
 from pysimplemask.core.model import SimpleMaskModel
@@ -37,6 +38,7 @@ from pysimplemask.core.partition import least_multiple
 from pysimplemask.core.reader.base_reader import DISPLAY_FIELD
 from pysimplemask.core.reader.formats import count_frames
 from pysimplemask.core.reader.io_utils import resolve_frame_range
+from pysimplemask.core.reader.metadata import METADATA_SUFFIX
 from pysimplemask.gui.model.roi_extract import extract_roi_geometry, roi_region
 from pysimplemask.gui.model.table_model import (
     DrawGroupTableModel,
@@ -89,7 +91,6 @@ _FRAME_RANGE_CUSTOM = "Custom"
 
 
 _XY_LABEL_OFFSET_PX = 12   # screen pixels between the cursor and the floating (x, y) label
-_METADATA_SUFFIX = "_metadata.hdf"   # companion metadata sidecar, never the data file to load
 # List only extensions a reader handles (core/reader/formats.get_format_loader,
 # plus TIFF through the NativeFiles reader): the dialog offers whatever is here.
 _RAW_FILE_FILTER = (
@@ -142,7 +143,7 @@ class _HideMetadataFilesProxyModel(QSortFilterProxyModel):
         index = model.index(source_row, 0, source_parent)
         if model.isDir(index):
             return True
-        return not model.fileName(index).endswith(_METADATA_SUFFIX)
+        return not model.fileName(index).endswith(METADATA_SUFFIX)
 
 
 def _find_hdf_datasets_matching_shape(fname, target_shape, max_depth=5):
@@ -354,16 +355,19 @@ class SimpleMaskGUI(QMainWindow, Ui):
         # deliberately never updated when the user browses elsewhere, so each
         # new browse starts back at the original folder. A --path that names
         # a file stands for the folder of that file; the file itself is
-        # loaded once the window is up (_load_launch_file).
+        # loaded once the window is up (_load_launch_file). A --path that
+        # names a folder also offers the dataset of that folder for loading
+        # (_offer_dataset_of).
         self.work_dir = os.getcwd()
         self._launch_file = None
+        launch_dir = None
         if path is not None:
             path = os.path.abspath(path)
             if os.path.isfile(path):
                 self._launch_file = path
                 self.work_dir = os.path.dirname(path)
             elif os.path.isdir(path):
-                self.work_dir = path
+                self.work_dir = launch_dir = path
 
         self.MaskWidget.setCurrentIndex(_MaskTab.FILES)
         header = self.tableView.horizontalHeader()
@@ -384,6 +388,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
         if self._launch_file is not None:
             # from the event loop, so the window comes up before the load
             QTimer.singleShot(0, self._load_launch_file)
+        elif launch_dir is not None:
+            self._offer_dataset_of(launch_dir)
 
     def _setup_tooltips(self):
         # ── Input file & data loading ─────────────────────────────────────────
@@ -1348,6 +1354,24 @@ class SimpleMaskGUI(QMainWindow, Ui):
                 "num_frames": self.spinBox_num_frames.value(),
             }
         return {"begin_idx": 0, "num_frames": _FRAME_RANGE_NUM_FRAMES[choice]}
+
+    def _offer_dataset_of(self, folder: str) -> None:
+        """Put the dataset of the folder that ``--path`` named in the fname
+        box, ready for the Load button. It is not loaded: the beamline and the
+        frame range can still be set first.
+
+        The dataset is the first file of the folder that looks like one
+        (``find_dataset``); a folder without one leaves the box empty.
+        """
+        fname = find_dataset(folder)
+        if fname is None:
+            return
+        self.fname.setText(fname)
+        logger.info("found dataset %s in %s", os.path.basename(fname), folder)
+        self.statusbar.showMessage(
+            f"Found {os.path.basename(fname)} in the launch folder. Press Load to read it.",
+            8000,
+        )
 
     def _load_launch_file(self) -> None:
         """Load the file that ``--path`` named at launch.
