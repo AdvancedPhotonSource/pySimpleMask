@@ -1462,6 +1462,118 @@ def _select_mask_file(gui, fname):
         gui.select_maskfile()
 
 
+def _preview_title(gui):
+    return gui.maskfile_preview.getPlotItem().titleLabel.text
+
+
+def test_load_metadata_box_is_right_of_the_hdf_path(qapp):
+    gui = SimpleMaskGUI()
+    row = gui.horizontalLayout_maskfile_path
+    assert row.indexOf(gui.comboBox_hdffile_path) == 0
+    assert row.indexOf(gui.checkBox_maskfile_metadata) == 1
+    # the row of "HDF path:", the second one of the file box
+    grid = gui.gridLayout_12
+    assert grid.getItemPosition(grid.indexOf(row))[0] == 1
+    assert grid.getItemPosition(grid.indexOf(gui.label_32))[0] == 1
+    assert grid.getItemPosition(grid.indexOf(gui.maskfile_fname))[0] == 0
+
+
+def test_the_files_tab_has_a_preview_of_the_mask_in_a_group_box(qapp):
+    gui = SimpleMaskGUI()
+    box = gui.groupBox_maskfile_preview
+    assert box.parentWidget() is gui.groupBox_8.parentWidget()      # the tab
+    assert gui.maskfile_preview.parentWidget() is box
+    image = gui._maskfile_preview_img
+    assert isinstance(image, pg.ImageItem)
+    assert image in gui.maskfile_preview.getPlotItem().items
+    assert image.image is None
+    assert _preview_title(gui) == "No mask file is selected"
+
+
+def test_selecting_a_mask_file_shows_its_mask_in_the_preview(qapp, tmp_path):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot()
+    qmap_file = _qmap_file_of_another_scan(tmp_path)    # rows 0 and 1 masked at col 3
+    with h5py.File(qmap_file, "r") as f:
+        mask = f["/qmap/mask"][()]
+    model_mask = gui.sm.mask.copy()
+    reads = []
+    read = gui.sm.read_mask_file
+    with patch.object(
+        gui.sm, "read_mask_file",
+        side_effect=lambda *a, **k: reads.append(a) or read(*a, **k),
+    ):
+        _select_mask_file(gui, qmap_file)
+    assert reads == [(qmap_file, "/qmap/mask")]         # the file is read once
+
+    shown = gui._maskfile_preview_img.image
+    np.testing.assert_array_equal(shown, (mask > 0).astype(np.uint8))
+    assert shown[0, 3] == 0 and shown[1, 3] == 0 and shown[5, 5] == 1
+    assert _preview_title(gui) == "20 × 24: 2 masked (0.42 %)"
+    # a look only: nothing is evaluated
+    np.testing.assert_array_equal(gui.sm.mask, model_mask)
+    assert gui.sm.mask_kernel.workers["mask_file"].fname is None
+
+    # another HDF path of the same file
+    paths = [
+        gui.comboBox_hdffile_path.itemText(i)
+        for i in range(gui.comboBox_hdffile_path.count())
+    ]
+    assert "/qmap/dynamic_roi_map" in paths
+    gui.comboBox_hdffile_path.setCurrentText("/qmap/dynamic_roi_map")
+    with h5py.File(qmap_file, "r") as f:
+        roi_map = f["/qmap/dynamic_roi_map"][()]
+    np.testing.assert_array_equal(
+        gui._maskfile_preview_img.image, (roi_map > 0).astype(np.uint8)
+    )
+
+    # no file, and a file that is not there
+    gui.maskfile_fname.setText("")
+    assert gui._maskfile_preview_img.image is None
+    assert _preview_title(gui) == "No mask file is selected"
+    gui.maskfile_fname.setText(str(tmp_path / "missing.tif"))
+    assert gui._maskfile_preview_img.image is None
+    assert _preview_title(gui) == "No such file"
+
+
+def test_preview_of_a_tiff_mask_and_of_one_that_does_not_fit(qapp, tmp_path):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot()
+    keep = np.ones((20, 24), np.uint8)
+    keep[4:6, :] = 0
+
+    tif = str(tmp_path / "mask.tif")
+    tifffile.imwrite(tif, keep, photometric="minisblack")
+    _select_mask_file(gui, tif)
+    np.testing.assert_array_equal(gui._maskfile_preview_img.image, keep)
+    assert _preview_title(gui) == "20 × 24: 48 masked (10.00 %)"
+
+    # its transpose is shown the way it will be applied
+    transposed = str(tmp_path / "transposed.tif")
+    tifffile.imwrite(transposed, keep.T, photometric="minisblack")
+    _select_mask_file(gui, transposed)
+    np.testing.assert_array_equal(gui._maskfile_preview_img.image, keep)
+
+    # a mask of another shape is shown as it is, and said not to fit
+    other = str(tmp_path / "other.tif")
+    tifffile.imwrite(other, np.ones((10, 30), np.uint8), photometric="minisblack")
+    _select_mask_file(gui, other)
+    assert gui._maskfile_preview_img.image.shape == (10, 30)
+    assert _preview_title(gui) == (
+        "10 × 30: 0 masked (0.00 %) - not the shape of the image, 20 × 24"
+    )
+    # and Evaluate takes nothing of it
+    gui.mask_evaluate("mask_file")
+    assert gui.sm.mask_kernel.workers["mask_file"].fname is None
+
+    # the file is written again under the same name: selecting it shows the new
+    keep[10:, :] = 0
+    tifffile.imwrite(tif, keep, photometric="minisblack")
+    os.utime(tif, (1_000_000_000, 1_000_000_000))
+    _select_mask_file(gui, tif)
+    np.testing.assert_array_equal(gui._maskfile_preview_img.image, keep)
+
+
 def test_load_metadata_box_starts_checked_and_greyed_out(qapp):
     gui = SimpleMaskGUI()
     box = gui.checkBox_maskfile_metadata

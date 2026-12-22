@@ -252,6 +252,14 @@ non-mutating half of `take_saved_metadata`) and, if `_near_canvas` (within one i
 size, the rule of the `+` marker too), keeps it in `_maskfile_center` and draws an `×`
 (canvas label `center_maskfile`), which `plot()` redraws. It is dropped by any Apply,
 an Evaluate of another target, a new file name or dataset, and unchecking the box.
+The tab also previews the selected mask before any Evaluate: `mask.read_mask_file(fname,
+key, shape)` (a TIFF or an HDF dataset → boolean keep-mask or the reason there is
+none; a one-image stack is that image, a transpose of `shape` is turned) is what the
+`MaskFile` worker evaluates and what `SimpleMaskModel.read_mask_file` hands to
+`_update_maskfile_preview`, which shows it in the `maskfile_preview` PlotWidget (a
+`pg.ImageItem`, summary or reason in the plot title) on a new file name, HDF path or
+dataset. It remembers what it shows (file, path, mtime, image shape) so a file is read
+once; `select_maskfile` fills the HDF paths with signals blocked before it sets the name.
 `XPCSResultReader` still takes the subgroup only when it is complete and of its own
 scattering geometry, else the scalars as before.
 

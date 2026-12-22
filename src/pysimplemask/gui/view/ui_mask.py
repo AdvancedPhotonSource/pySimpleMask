@@ -276,10 +276,6 @@ class Ui_SimpleMask(object):
         self.gridLayout_17 = QGridLayout(self.groupBox_8)
         self.gridLayout_17.setObjectName(u"gridLayout_17")
         self.gridLayout_17.setContentsMargins(2, 2, 2, 2)
-        self.verticalSpacer_2 = QSpacerItem(20, 40, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
-
-        self.gridLayout_17.addItem(self.verticalSpacer_2, 2, 0, 1, 1)
-
         self.gridLayout_12 = QGridLayout()
         self.gridLayout_12.setObjectName(u"gridLayout_12")
         self.label_18 = QLabel(self.groupBox_8)
@@ -317,17 +313,23 @@ class Ui_SimpleMask(object):
 
         self.gridLayout_12.addWidget(self.btn_select_maskfile, 0, 2, 1, 1)
 
+        self.horizontalLayout_maskfile_path = QHBoxLayout()
+        self.horizontalLayout_maskfile_path.setObjectName(u"horizontalLayout_maskfile_path")
         self.comboBox_hdffile_path = QComboBox(self.groupBox_8)
         self.comboBox_hdffile_path.setObjectName(u"comboBox_hdffile_path")
 
-        self.gridLayout_12.addWidget(self.comboBox_hdffile_path, 1, 1, 1, 2)
+        self.horizontalLayout_maskfile_path.addWidget(self.comboBox_hdffile_path)
 
         self.checkBox_maskfile_metadata = QCheckBox(self.groupBox_8)
         self.checkBox_maskfile_metadata.setObjectName(u"checkBox_maskfile_metadata")
         self.checkBox_maskfile_metadata.setEnabled(False)
         self.checkBox_maskfile_metadata.setChecked(True)
 
-        self.gridLayout_12.addWidget(self.checkBox_maskfile_metadata, 2, 1, 1, 2)
+        self.horizontalLayout_maskfile_path.addWidget(self.checkBox_maskfile_metadata)
+
+        self.horizontalLayout_maskfile_path.setStretch(0, 1)
+
+        self.gridLayout_12.addLayout(self.horizontalLayout_maskfile_path, 1, 1, 1, 2)
 
 
         self.gridLayout_17.addLayout(self.gridLayout_12, 1, 0, 1, 1)
@@ -335,6 +337,26 @@ class Ui_SimpleMask(object):
 
         self.gridLayout_25.addWidget(self.groupBox_8, 0, 0, 1, 1)
 
+        self.groupBox_maskfile_preview = QGroupBox(self.tab_6)
+        self.groupBox_maskfile_preview.setObjectName(u"groupBox_maskfile_preview")
+        self.gridLayout_maskfile_preview = QGridLayout(self.groupBox_maskfile_preview)
+        self.gridLayout_maskfile_preview.setObjectName(u"gridLayout_maskfile_preview")
+        self.gridLayout_maskfile_preview.setContentsMargins(2, 2, 2, 2)
+        self.maskfile_preview = PlotWidget(self.groupBox_maskfile_preview)
+        self.maskfile_preview.setObjectName(u"maskfile_preview")
+        sizePolicy9 = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        sizePolicy9.setHorizontalStretch(0)
+        sizePolicy9.setVerticalStretch(0)
+        sizePolicy9.setHeightForWidth(self.maskfile_preview.sizePolicy().hasHeightForWidth())
+        self.maskfile_preview.setSizePolicy(sizePolicy9)
+        self.maskfile_preview.setMinimumSize(QSize(0, 0))
+
+        self.gridLayout_maskfile_preview.addWidget(self.maskfile_preview, 0, 0, 1, 1)
+
+
+        self.gridLayout_25.addWidget(self.groupBox_maskfile_preview, 1, 0, 1, 1)
+
+        self.gridLayout_25.setRowStretch(1, 1)
         self.MaskWidget.addTab(self.tab_6, "")
         self.tab_2 = QWidget()
         self.tab_2.setObjectName(u"tab_2")
@@ -581,11 +603,11 @@ class Ui_SimpleMask(object):
         self.gridLayout_5.setObjectName(u"gridLayout_5")
         self.groupBox_12 = QGroupBox(self.tab_3)
         self.groupBox_12.setObjectName(u"groupBox_12")
-        sizePolicy9 = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        sizePolicy9.setHorizontalStretch(0)
-        sizePolicy9.setVerticalStretch(0)
-        sizePolicy9.setHeightForWidth(self.groupBox_12.sizePolicy().hasHeightForWidth())
-        self.groupBox_12.setSizePolicy(sizePolicy9)
+        sizePolicy10 = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        sizePolicy10.setHorizontalStretch(0)
+        sizePolicy10.setVerticalStretch(0)
+        sizePolicy10.setHeightForWidth(self.groupBox_12.sizePolicy().hasHeightForWidth())
+        self.groupBox_12.setSizePolicy(sizePolicy10)
         self.gridLayout_18 = QGridLayout(self.groupBox_12)
         self.gridLayout_18.setObjectName(u"gridLayout_18")
         self.gridLayout_18.setContentsMargins(2, 2, 2, 2)
@@ -609,25 +631,25 @@ class Ui_SimpleMask(object):
 
         self.groupBox_13 = QGroupBox(self.tab_3)
         self.groupBox_13.setObjectName(u"groupBox_13")
-        sizePolicy9.setHeightForWidth(self.groupBox_13.sizePolicy().hasHeightForWidth())
-        self.groupBox_13.setSizePolicy(sizePolicy9)
+        sizePolicy10.setHeightForWidth(self.groupBox_13.sizePolicy().hasHeightForWidth())
+        self.groupBox_13.setSizePolicy(sizePolicy10)
         self.gridLayout_19 = QGridLayout(self.groupBox_13)
         self.gridLayout_19.setObjectName(u"gridLayout_19")
         self.gridLayout_19.setContentsMargins(2, 2, 2, 2)
         self.btn_mask_list_add = QPushButton(self.groupBox_13)
         self.btn_mask_list_add.setObjectName(u"btn_mask_list_add")
-        sizePolicy10 = QSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        sizePolicy10.setHorizontalStretch(0)
-        sizePolicy10.setVerticalStretch(0)
-        sizePolicy10.setHeightForWidth(self.btn_mask_list_add.sizePolicy().hasHeightForWidth())
-        self.btn_mask_list_add.setSizePolicy(sizePolicy10)
+        sizePolicy11 = QSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        sizePolicy11.setHorizontalStretch(0)
+        sizePolicy11.setVerticalStretch(0)
+        sizePolicy11.setHeightForWidth(self.btn_mask_list_add.sizePolicy().hasHeightForWidth())
+        self.btn_mask_list_add.setSizePolicy(sizePolicy11)
 
         self.gridLayout_19.addWidget(self.btn_mask_list_add, 0, 1, 1, 1)
 
         self.mask_list_input = QLineEdit(self.groupBox_13)
         self.mask_list_input.setObjectName(u"mask_list_input")
-        sizePolicy9.setHeightForWidth(self.mask_list_input.sizePolicy().hasHeightForWidth())
-        self.mask_list_input.setSizePolicy(sizePolicy9)
+        sizePolicy10.setHeightForWidth(self.mask_list_input.sizePolicy().hasHeightForWidth())
+        self.mask_list_input.setSizePolicy(sizePolicy10)
         self.mask_list_input.setMinimumSize(QSize(120, 0))
 
         self.gridLayout_19.addWidget(self.mask_list_input, 0, 0, 1, 1)
@@ -637,11 +659,11 @@ class Ui_SimpleMask(object):
 
         self.groupBox_14 = QGroupBox(self.tab_3)
         self.groupBox_14.setObjectName(u"groupBox_14")
-        sizePolicy11 = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        sizePolicy11.setHorizontalStretch(0)
-        sizePolicy11.setVerticalStretch(0)
-        sizePolicy11.setHeightForWidth(self.groupBox_14.sizePolicy().hasHeightForWidth())
-        self.groupBox_14.setSizePolicy(sizePolicy11)
+        sizePolicy12 = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        sizePolicy12.setHorizontalStretch(0)
+        sizePolicy12.setVerticalStretch(0)
+        sizePolicy12.setHeightForWidth(self.groupBox_14.sizePolicy().hasHeightForWidth())
+        self.groupBox_14.setSizePolicy(sizePolicy12)
         self.gridLayout_27 = QGridLayout(self.groupBox_14)
         self.gridLayout_27.setObjectName(u"gridLayout_27")
         self.gridLayout_27.setContentsMargins(2, 2, 2, 2)
@@ -690,11 +712,11 @@ class Ui_SimpleMask(object):
         self.gridLayout_22.setContentsMargins(2, 2, 2, 2)
         self.mask_list_xylist = QListWidget(self.groupBox_11)
         self.mask_list_xylist.setObjectName(u"mask_list_xylist")
-        sizePolicy12 = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        sizePolicy12.setHorizontalStretch(0)
-        sizePolicy12.setVerticalStretch(0)
-        sizePolicy12.setHeightForWidth(self.mask_list_xylist.sizePolicy().hasHeightForWidth())
-        self.mask_list_xylist.setSizePolicy(sizePolicy12)
+        sizePolicy13 = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        sizePolicy13.setHorizontalStretch(0)
+        sizePolicy13.setVerticalStretch(0)
+        sizePolicy13.setHeightForWidth(self.mask_list_xylist.sizePolicy().hasHeightForWidth())
+        self.mask_list_xylist.setSizePolicy(sizePolicy13)
         self.mask_list_xylist.setMaximumSize(QSize(16777215, 16777215))
 
         self.gridLayout_22.addWidget(self.mask_list_xylist, 0, 0, 3, 6)
@@ -729,8 +751,8 @@ class Ui_SimpleMask(object):
 
         self.outlier_cutoff = QDoubleSpinBox(self.tab_5)
         self.outlier_cutoff.setObjectName(u"outlier_cutoff")
-        sizePolicy10.setHeightForWidth(self.outlier_cutoff.sizePolicy().hasHeightForWidth())
-        self.outlier_cutoff.setSizePolicy(sizePolicy10)
+        sizePolicy11.setHeightForWidth(self.outlier_cutoff.sizePolicy().hasHeightForWidth())
+        self.outlier_cutoff.setSizePolicy(sizePolicy11)
         self.outlier_cutoff.setMaximum(999.000000000000000)
         self.outlier_cutoff.setSingleStep(0.100000000000000)
         self.outlier_cutoff.setValue(10.000000000000000)
@@ -813,11 +835,8 @@ class Ui_SimpleMask(object):
 
         self.mask_outlier_hdl = PlotWidget(self.tab_5)
         self.mask_outlier_hdl.setObjectName(u"mask_outlier_hdl")
-        sizePolicy13 = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        sizePolicy13.setHorizontalStretch(0)
-        sizePolicy13.setVerticalStretch(0)
-        sizePolicy13.setHeightForWidth(self.mask_outlier_hdl.sizePolicy().hasHeightForWidth())
-        self.mask_outlier_hdl.setSizePolicy(sizePolicy13)
+        sizePolicy9.setHeightForWidth(self.mask_outlier_hdl.sizePolicy().hasHeightForWidth())
+        self.mask_outlier_hdl.setSizePolicy(sizePolicy9)
         self.mask_outlier_hdl.setMinimumSize(QSize(0, 0))
 
         self.gridLayout_14.addWidget(self.mask_outlier_hdl, 2, 0, 1, 1)
@@ -837,8 +856,8 @@ class Ui_SimpleMask(object):
 
         self.btn_mask_param_delete = QPushButton(self.tab6)
         self.btn_mask_param_delete.setObjectName(u"btn_mask_param_delete")
-        sizePolicy9.setHeightForWidth(self.btn_mask_param_delete.sizePolicy().hasHeightForWidth())
-        self.btn_mask_param_delete.setSizePolicy(sizePolicy9)
+        sizePolicy10.setHeightForWidth(self.btn_mask_param_delete.sizePolicy().hasHeightForWidth())
+        self.btn_mask_param_delete.setSizePolicy(sizePolicy10)
 
         self.gridLayout_28.addWidget(self.btn_mask_param_delete, 4, 5, 1, 1)
 
@@ -868,8 +887,8 @@ class Ui_SimpleMask(object):
 
         self.label_param_info = QLabel(self.tab6)
         self.label_param_info.setObjectName(u"label_param_info")
-        sizePolicy12.setHeightForWidth(self.label_param_info.sizePolicy().hasHeightForWidth())
-        self.label_param_info.setSizePolicy(sizePolicy12)
+        sizePolicy13.setHeightForWidth(self.label_param_info.sizePolicy().hasHeightForWidth())
+        self.label_param_info.setSizePolicy(sizePolicy13)
 
         self.horizontalLayout_4.addWidget(self.label_param_info)
 
@@ -945,8 +964,8 @@ class Ui_SimpleMask(object):
 
         self.btn_mask_param_add = QPushButton(self.tab6)
         self.btn_mask_param_add.setObjectName(u"btn_mask_param_add")
-        sizePolicy9.setHeightForWidth(self.btn_mask_param_add.sizePolicy().hasHeightForWidth())
-        self.btn_mask_param_add.setSizePolicy(sizePolicy9)
+        sizePolicy10.setHeightForWidth(self.btn_mask_param_add.sizePolicy().hasHeightForWidth())
+        self.btn_mask_param_add.setSizePolicy(sizePolicy10)
 
         self.gridLayout_28.addWidget(self.btn_mask_param_add, 4, 2, 1, 1)
 
@@ -1347,8 +1366,8 @@ class Ui_SimpleMask(object):
         self.comboBox_output_type.addItem("")
         self.comboBox_output_type.addItem("")
         self.comboBox_output_type.setObjectName(u"comboBox_output_type")
-        sizePolicy9.setHeightForWidth(self.comboBox_output_type.sizePolicy().hasHeightForWidth())
-        self.comboBox_output_type.setSizePolicy(sizePolicy9)
+        sizePolicy10.setHeightForWidth(self.comboBox_output_type.sizePolicy().hasHeightForWidth())
+        self.comboBox_output_type.setSizePolicy(sizePolicy10)
 
         self.gridLayout_7.addWidget(self.comboBox_output_type, 0, 2, 1, 1)
 
@@ -1594,6 +1613,7 @@ class Ui_SimpleMask(object):
         self.maskfile_fname.setText("")
         self.btn_select_maskfile.setText(QCoreApplication.translate("SimpleMask", u"...", None))
         self.checkBox_maskfile_metadata.setText(QCoreApplication.translate("SimpleMask", u"Load Metadata", None))
+        self.groupBox_maskfile_preview.setTitle(QCoreApplication.translate("SimpleMask", u"Preview of the selected mask:", None))
         self.MaskWidget.setTabText(self.MaskWidget.indexOf(self.tab_6), QCoreApplication.translate("SimpleMask", u"Blemish/Files", None))
         self.label_14.setText(QCoreApplication.translate("SimpleMask", u"color:", None))
         self.plot_width.setSpecialValueText("")

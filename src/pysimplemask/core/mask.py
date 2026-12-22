@@ -99,6 +99,54 @@ class MaskList(MaskBase):
         self.info = {}
 
 
+_MASK_HDF_EXTS = (".hdf", ".h5", ".hdf5")
+_MASK_TIFF_EXTS = (".tiff", ".tif")
+
+
+def read_mask_file(fname, key=None, shape=None):
+    """Read the mask of a mask file: a TIFF, or the dataset ``key`` of an HDF
+    file. A pixel is kept where the value is above 0, masked where it is 0 or
+    less.
+
+    A stack of one image counts as that image. With ``shape``, that of the
+    image the mask is for, a mask that is its transpose is turned to it; a
+    mask of any other shape is returned as it is.
+
+    Returns ``(keep, reason)``: a 2-D boolean array, True where the pixel is
+    kept; or None with the ``reason`` why there is no mask to give.
+    """
+    if not fname or not os.path.isfile(fname):
+        return None, "no such file"
+    _, ext = os.path.splitext(fname)
+    if ext in _MASK_HDF_EXTS:
+        if not key:
+            return None, "no HDF path is selected"
+        try:
+            with h5py.File(fname, "r") as f:
+                data = f[key][()]
+        except Exception as exc:
+            return None, f"cannot read {key}: {exc}"
+    elif ext in _MASK_TIFF_EXTS:
+        try:
+            data = skio.imread(fname).astype(np.int64)
+        except Exception as exc:
+            return None, f"cannot read the TIFF file: {exc}"
+    else:
+        return None, "only TIFF and HDF files are supported"
+
+    data = np.asarray(data)
+    if data.dtype.kind not in "biuf":
+        return None, f"not numbers: {data.dtype}"
+    if data.ndim == 3 and data.shape[0] == 1:
+        data = data[0]
+    if data.ndim != 2:
+        return None, f"not an image: its shape is {data.shape}"
+    if shape is not None and data.shape != tuple(shape):
+        if data.shape[::-1] == tuple(shape):
+            data = np.swapaxes(data, 0, 1)
+    return np.logical_not(data <= 0), ""
+
+
 class MaskFile(MaskBase):
     def __init__(self, shape=(512, 1024), fname=None, **kwargs) -> None:
         super().__init__(shape=shape)
@@ -111,33 +159,19 @@ class MaskFile(MaskBase):
         if not os.path.isfile(fname):
             return
 
-        _, ext = os.path.splitext(fname)
-        mask = None
-        is_hdf = ext in [".hdf", ".h5", ".hdf5"]
-        if is_hdf:
-            try:
-                with h5py.File(fname, "r") as f:
-                    mask = f[key][()]
-            except Exception:
-                logger.error("cannot read the hdf file, check path")
-        elif ext in [".tiff", ".tif"]:
-            mask = skio.imread(fname).astype(np.int64)
-        else:
-            logger.error("MaskFile only support tif and hdf file. found %s", fname)
-
-        if mask is None:
+        keep, reason = read_mask_file(fname, key, self.shape)
+        if keep is not None and keep.shape != tuple(self.shape):
+            reason = f"its shape {keep.shape} is not that of the image {self.shape}"
+            keep = None
+        if keep is None:
+            logger.error("no mask is taken from %s: %s", fname, reason)
             self.zero_loc = None
             return
 
-        if mask.shape != self.shape:
-            mask = np.swapaxes(mask, 0, 1)
-
-        assert mask.shape == self.shape
-        mask = mask <= 0
-        self.zero_loc = np.array(np.nonzero(mask))
+        self.zero_loc = np.array(np.nonzero(np.logical_not(keep)))
         self.fname = fname
         self.info = {"file": os.path.realpath(fname)}
-        if is_hdf:
+        if os.path.splitext(fname)[1] in _MASK_HDF_EXTS:
             self.info["key"] = key
 
 

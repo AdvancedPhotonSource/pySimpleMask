@@ -14,7 +14,7 @@ from pysimplemask import __version__
 from .ellipse_util import compute_ellipse_gradient, find_ellipse_parameters
 from .file_handler import get_handler
 from .find_center import find_center
-from .mask import MaskAssemble
+from .mask import MaskAssemble, read_mask_file
 from .outlier_removal import (
     box_label_map,
     outlier_removal_adjacent_boxes,
@@ -819,6 +819,14 @@ class SimpleMaskModel(object):
             return []
         values = self._provenance["metadata"]["values"]
         return [key for key, item in values.items() if item["origin"] == "default"]
+
+    def read_mask_file(self, fname, key=None):
+        """The mask that the mask file ``fname`` holds (``key``: the dataset
+        of an HDF file), as ``mask_evaluate("mask_file", ...)`` would take
+        it: for a look at it, nothing is evaluated. Returns ``(keep,
+        reason)`` as ``mask.read_mask_file`` does; a mask that is not of the
+        shape of the loaded image is given as it is."""
+        return read_mask_file(fname, key, self.shape)
 
     def find_qmap_metadata(self, fname):
         """What the file ``fname`` has of the geometry of the loaded image: a

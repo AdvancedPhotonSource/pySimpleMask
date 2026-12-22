@@ -174,6 +174,9 @@ def _find_hdf_datasets_matching_shape(fname, target_shape, max_depth=5):
     return matching
 
 
+# colors of the preview of the selected mask file: masked, kept
+_MASKFILE_PREVIEW_LUT = np.array([[215, 40, 40], [215, 215, 215]], dtype=np.uint8)
+
 # canvas label of the × that Evaluate puts at the beam center of the mask file
 _MASKFILE_CENTER_KEY = "center_maskfile"
 
@@ -214,6 +217,10 @@ class SimpleMaskGUI(QMainWindow, Ui):
         # (row, col) of the × at the beam center of the mask file, while the
         # preview that Evaluate made of that file holds
         self._maskfile_center = None
+        # the preview of the selected mask file: its image, and what it shows
+        # (file, HDF path, time of the file, shape of the loaded image)
+        self._maskfile_preview_img = pg.ImageItem()
+        self._maskfile_preview_state = None
         self._selected_total_frames = 0   # frames of the file in the fname box; 0 if not known
         self.label_frame.setEnabled(False)
         self.horizontalSlider_frame.setEnabled(False)
@@ -294,6 +301,11 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.checkBox_maskfile_metadata.toggled.connect(
             self._on_maskfile_metadata_toggled
         )
+        self.maskfile_fname.textChanged.connect(self._update_maskfile_preview)
+        self.comboBox_hdffile_path.currentTextChanged.connect(
+            self._update_maskfile_preview
+        )
+        self._setup_maskfile_preview()
 
         # draw method / array
         self.model_draw = DrawGroupTableModel()
@@ -1411,29 +1423,94 @@ class SimpleMaskGUI(QMainWindow, Ui):
         )[0]
         if not fname:
             return
-        self.maskfile_fname.setText(fname)
-        self.comboBox_hdffile_path.clear()
-        if fname.endswith((".tif", ".tiff")):
-            self.comboBox_hdffile_path.setEnabled(False)
-        else:
-            # HDF file: populate comboBox with datasets matching the scattering shape
-            try:
-                paths = _find_hdf_datasets_matching_shape(fname, self.sm.shape)
-            except Exception as exc:
-                logger.warning("Failed to scan %s: %s", fname, exc)
-                paths = []
-            self.comboBox_hdffile_path.addItems(paths)
-            self.comboBox_hdffile_path.setEnabled(bool(paths))
-            if not paths:
-                self.statusbar.showMessage(
-                    f"No datasets matching shape {self.sm.shape} found in {fname}",
-                    5000,
-                )
+        # The HDF paths are filled in before the file name is set, and without
+        # signals: what follows the name and the path (the Load Metadata box,
+        # the preview) then sees the file once, with its path.
+        combo = self.comboBox_hdffile_path
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            if fname.endswith((".tif", ".tiff")):
+                combo.setEnabled(False)
             else:
-                for preferred in ("/qmap/mask", "/xpcs/qmap/mask"):
-                    if preferred in paths:
-                        self.comboBox_hdffile_path.setCurrentText(preferred)
-                        break
+                # HDF file: populate comboBox with datasets matching the scattering shape
+                try:
+                    paths = _find_hdf_datasets_matching_shape(fname, self.sm.shape)
+                except Exception as exc:
+                    logger.warning("Failed to scan %s: %s", fname, exc)
+                    paths = []
+                combo.addItems(paths)
+                combo.setEnabled(bool(paths))
+                if not paths:
+                    self.statusbar.showMessage(
+                        f"No datasets matching shape {self.sm.shape} found in {fname}",
+                        5000,
+                    )
+                else:
+                    for preferred in ("/qmap/mask", "/xpcs/qmap/mask"):
+                        if preferred in paths:
+                            combo.setCurrentText(preferred)
+                            break
+        finally:
+            combo.blockSignals(False)
+        self.maskfile_fname.setText(fname)
+        # the same file again sets no new name: look at it once more
+        self._update_maskfile_preview()
+
+    def _setup_maskfile_preview(self) -> None:
+        """The preview of the selected mask file: an image in a plot, with
+        row 0 on top and square pixels, as on the main canvas."""
+        self.maskfile_preview.setBackground((255, 255, 255))
+        plot = self.maskfile_preview.getPlotItem()
+        plot.addItem(self._maskfile_preview_img)
+        plot.setAspectLocked(True)
+        plot.invertY(True)
+        self.maskfile_preview.setToolTip(
+            "The mask of the selected file (for an HDF file: of the selected\n"
+            "HDF path), before anything is evaluated.\n"
+            "Red: masked pixels. Grey: kept pixels."
+        )
+        self._update_maskfile_preview()
+
+    def _update_maskfile_preview(self, *_args) -> None:
+        """Show the mask of the selected file and HDF path in the preview,
+        or say in its title why there is none to show."""
+        fname = self.maskfile_fname.text()
+        key = self.comboBox_hdffile_path.currentText()
+        try:
+            modified = os.path.getmtime(fname) if fname else None
+        except OSError:
+            modified = None
+        shape = None if self.sm.shape is None else tuple(self.sm.shape)
+        state = (fname, key, modified, shape)
+        if state == self._maskfile_preview_state:
+            return          # shown already
+        self._maskfile_preview_state = state
+
+        if fname:
+            keep, reason = self.sm.read_mask_file(fname, key)
+        else:
+            keep, reason = None, "no mask file is selected"
+        plot = self.maskfile_preview.getPlotItem()
+        for axis in ("left", "bottom"):      # pixel axes, of a mask only
+            plot.showAxis(axis, keep is not None)
+        if keep is None:
+            self._maskfile_preview_img.clear()
+            plot.setTitle(reason[:1].upper() + reason[1:], size="9pt")
+            return
+
+        self._maskfile_preview_img.setImage(
+            keep.astype(np.uint8), levels=(0, 1), lut=_MASKFILE_PREVIEW_LUT
+        )
+        plot.autoRange()
+        masked = int(keep.size - np.count_nonzero(keep))
+        title = (
+            f"{keep.shape[0]} × {keep.shape[1]}: {masked:,} masked "
+            f"({100.0 * masked / keep.size:.2f} %)"
+        )
+        if shape is not None and keep.shape != shape:
+            title += f" - not the shape of the image, {shape[0]} × {shape[1]}"
+        plot.setTitle(title, size="9pt")
 
     _MASKFILE_METADATA_TIP = (
         "When the mask is applied, also take the geometry that the file has\n"
@@ -1667,8 +1744,10 @@ class SimpleMaskGUI(QMainWindow, Ui):
             self.plot_index.addItem(key)
 
         self.display_metadata()
-        # whether the mask file has a geometry for this image depends on it
+        # whether the mask file has a geometry for this image depends on it,
+        # and which way a mask that is its transpose is turned
         self._sync_maskfile_metadata_box()
+        self._update_maskfile_preview()
         self._update_selected_total_frames()   # the file may have grown since it was selected
         has_rawdata, num_frames = self._detect_rawdata()
         self._set_rawdata_enabled(has_rawdata)
