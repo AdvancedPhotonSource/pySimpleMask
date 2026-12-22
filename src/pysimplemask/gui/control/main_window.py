@@ -284,6 +284,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
 
         # mask_file
         self.btn_select_maskfile.clicked.connect(self.select_maskfile)
+        self.maskfile_fname.textChanged.connect(self._sync_maskfile_metadata_box)
 
         # draw method / array
         self.model_draw = DrawGroupTableModel()
@@ -459,6 +460,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
             "HDF5 dataset path — populated automatically when an HDF file is loaded;\n"
             "only datasets whose shape matches the scattering image are listed"
         )
+        self._sync_maskfile_metadata_box()
 
         # ── Draw tab ──────────────────────────────────────────────────────────
         self.cb_selector_type.setToolTip(
@@ -1118,7 +1120,9 @@ class SimpleMaskGUI(QMainWindow, Ui):
 
         self.sm.mask_apply(target)
         # perform evaluate again so the saxs1d shows the new results;
-        if target == "mask_outlier":
+        if target == "mask_file":
+            self._load_maskfile_metadata()
+        elif target == "mask_outlier":
             self.mask_evaluate(target=target)
             # The region rectangle is a one-shot selection, consumed by Apply.
             self._remove_outlier_roi()
@@ -1408,6 +1412,49 @@ class SimpleMaskGUI(QMainWindow, Ui):
                         self.comboBox_hdffile_path.setCurrentText(preferred)
                         break
 
+    _MASKFILE_METADATA_TIP = (
+        "When the mask is applied, also take the geometry that pySimpleMask\n"
+        "saved in the file (beam center, distance, energy, swing angles, ...)\n"
+        "into the metadata, and recompute the q-map with it.\n"
+        "Only a q-map file of pySimpleMask, or a result file made with one,\n"
+        "has it; a TIFF or another HDF file does not."
+    )
+
+    def _sync_maskfile_metadata_box(self, *_args) -> None:
+        """Enable "Load Metadata" for a mask file that has a geometry to load
+        for the image: a q-map of pySimpleMask. Anything else greys it out,
+        with the reason in the tooltip."""
+        fname = self.maskfile_fname.text()
+        reason = "no mask file is selected"
+        available = False
+        if fname and self.is_ready():
+            saved, reason = self.sm.find_qmap_metadata(fname)
+            available = saved is not None
+        self.checkBox_maskfile_metadata.setEnabled(available)
+        tip = self._MASKFILE_METADATA_TIP
+        if not available:
+            tip += f"\n\nNot available: {reason}."
+        self.checkBox_maskfile_metadata.setToolTip(tip)
+
+    def _load_maskfile_metadata(self) -> None:
+        """After the mask of a file was applied: take the geometry of that
+        file too, if "Load Metadata" is on and the file has one."""
+        box = self.checkBox_maskfile_metadata
+        if not (box.isEnabled() and box.isChecked()):
+            return
+        # the file that the applied mask is of, whatever the box holds now
+        fname = self.sm.mask_kernel.workers["mask_file"].fname
+        if not fname:
+            return
+        taken = self.sm.load_qmap_metadata(fname)
+        if not taken:
+            return
+        self.display_metadata()
+        self.statusbar.showMessage(
+            f"Metadata loaded from {os.path.basename(fname)}: " + ", ".join(taken),
+            10000,
+        )
+
     def _update_selected_total_frames(self) -> None:
         """Count the frames of the file in the fname box, and show what the
         selected frame range loads from it."""
@@ -1546,6 +1593,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
             self.plot_index.addItem(key)
 
         self.display_metadata()
+        # whether the mask file has a geometry for this image depends on it
+        self._sync_maskfile_metadata_box()
         self._update_selected_total_frames()   # the file may have grown since it was selected
         has_rawdata, num_frames = self._detect_rawdata()
         self._set_rawdata_enabled(has_rawdata)

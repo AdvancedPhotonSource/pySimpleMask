@@ -46,6 +46,61 @@ def _normalize(value):
     return value
 
 
+def read_saved_metadata(fname):
+    """Read the geometry that pySimpleMask saved with a partition.
+
+    ``SimpleMaskModel.save_partition`` writes it as the group ``metadata`` of
+    the q-map group: the values of the parameter tree, each with its origin.
+    The file is a q-map file or a result file that the q-map was copied
+    into; the q-map group must carry the mark of pySimpleMask.
+
+    Returns:
+        None if ``fname`` is no such file (not HDF5, not of pySimpleMask, or
+        saved without its geometry). Else a dict with ``values`` (key ->
+        float), ``origins`` (key -> ``"file"``, ``"default"``, ``"edited"``
+        or ``"image"``), the ``scattering_geometry``, and the ``shape``
+        (rows, columns) of the image they are for, None if it is not told.
+    """
+    try:
+        if not h5py.is_hdf5(fname):
+            return None
+        with h5py.File(fname, "r") as f:
+            for root in QMAP_GROUPS:
+                qmap = f.get(root)
+                if not isinstance(qmap, h5py.Group):
+                    continue
+                if qmap.attrs.get("creator") != QMAP_CREATOR:
+                    continue
+                group = qmap.get("metadata")
+                if not isinstance(group, h5py.Group):
+                    continue
+                values, origins = {}, {}
+                for key, dset in group.items():
+                    if not isinstance(dset, h5py.Dataset) or dset.shape != ():
+                        continue
+                    if dset.dtype.kind not in "iuf":
+                        continue
+                    values[key] = float(dset[()])
+                    origins[key] = str(dset.attrs.get("origin", ""))
+                shape = None
+                if "detector_shape_y" in values and "detector_shape_x" in values:
+                    shape = (
+                        int(values["detector_shape_y"]),
+                        int(values["detector_shape_x"]),
+                    )
+                return {
+                    "values": values,
+                    "origins": origins,
+                    "scattering_geometry": str(
+                        group.attrs.get("scattering_geometry", "")
+                    ),
+                    "shape": shape,
+                }
+    except (OSError, TypeError, ValueError):
+        logger.warning("cannot read the saved geometry of %s", fname, exc_info=True)
+    return None
+
+
 def has_nexus_fields(fname, keymap, optional_fields=None):
     """Return True if ``fname`` is an HDF5 file containing every required field.
 

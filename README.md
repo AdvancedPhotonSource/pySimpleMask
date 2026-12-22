@@ -20,7 +20,12 @@ and a **headless Python API** that can drive the full pipeline from scripts.
   - Drawing tools: polygons, circles, ellipses, rectangles, line-width ROIs.
   - Binary threshold (low / high intensity limits with dtype presets).
   - Blemish/bad-pixel maps (TIFF or HDF5).
-  - Additional mask file import (TIFF or HDF5).
+  - Additional mask file import (TIFF or HDF5). When the file is a q-map that
+    pySimpleMask saved, **Load Metadata** (on by default) also takes its geometry
+    — beam center, distance, energy, swing angles — when the mask is applied, so a
+    geometry that was refined for one scan carries over to the next. The box is
+    greyed out for a TIFF, for any other HDF file, and for a q-map of another
+    detector shape; its tooltip tells why.
   - Manual pixel selection by click or coordinate list.
   - **Outlier removal** — two ways to group the pixels that should look alike:
     - *CircularRings*: SAXS 1-D azimuthal average comparison per q-ring.

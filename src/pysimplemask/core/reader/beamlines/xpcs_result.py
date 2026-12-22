@@ -8,7 +8,7 @@ import h5py
 import numpy as np
 
 from ..base_reader import FileReader
-from ..metadata import read_keymap
+from ..metadata import read_keymap, read_saved_metadata
 from .aps_8idi import DEFAULT_METADATA_WITHUNITS
 
 logger = logging.getLogger(__name__)
@@ -31,10 +31,9 @@ _FALLBACK_KEYMAP = {
     "pixel_size": "/entry/instrument/detector_1/x_pixel_size",
 }
 
-# The geometry that pySimpleMask saves next to a partition (see
-# SimpleMaskModel.save_partition). Unlike the scalars above it has the swing
-# angles, and its beam center is the one they apply to.
-_SAVED_METADATA_GROUP = "/xpcs/qmap/metadata"
+# What this reader takes of the geometry that pySimpleMask saves next to a
+# partition (reader.metadata.read_saved_metadata). Unlike the scalars above
+# it has the swing angles, and its beam center is the one they apply to.
 _SAVED_METADATA_KEYS = (
     *_XPCS_QMAP_KEYMAP,
     "swing_angle_horizontal",
@@ -122,25 +121,17 @@ class XPCSResultReader(FileReader):
 
         A value that was a default when the partition was saved still is one.
         """
-        try:
-            with h5py.File(self.fname, "r") as f:
-                grp = f.get(_SAVED_METADATA_GROUP)
-                if grp is None or grp.attrs.get("scattering_geometry") != self.stype:
-                    return None
-                if any(key not in grp for key in _SAVED_METADATA_KEYS):
-                    return None
-                meta = {}
-                for key in _SAVED_METADATA_KEYS:
-                    meta[key] = float(grp[key][()])
-                    if grp[key].attrs.get("origin") == "default":
-                        self.metadata_defaults.add(key)
-                return meta
-        except (OSError, TypeError, ValueError):
-            logger.warning(
-                "cannot read %s of %s", _SAVED_METADATA_GROUP, self.fname,
-                exc_info=True,
-            )
+        saved = read_saved_metadata(self.fname)
+        if saved is None or saved["scattering_geometry"] != self.stype:
             return None
+        if any(key not in saved["values"] for key in _SAVED_METADATA_KEYS):
+            return None
+        meta = {}
+        for key in _SAVED_METADATA_KEYS:
+            meta[key] = saved["values"][key]
+            if saved["origins"].get(key) == "default":
+                self.metadata_defaults.add(key)
+        return meta
 
     def _load_partition(self):
         """Load partition arrays from ``/xpcs/qmap``.

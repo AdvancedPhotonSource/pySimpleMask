@@ -359,6 +359,83 @@ def test_the_hash_is_that_of_the_partition_alone(tmp_path):
         assert set(m.new_partition) | {"metadata", "processing"} == set(f["/qmap"])
 
 
+# ------------------------------------- taking the geometry for another scan
+def test_the_geometry_of_a_qmap_file_can_be_taken_for_another_scan(tmp_path):
+    first = _model(_scan(tmp_path, RAW))
+    first.dset.set_center_vh((22.0, 31.0))
+    first.update_parameters({"energy": 9.0})
+    qmap_file = _save(first, tmp_path)
+
+    m = _model(_scan(tmp_path, name="other.h5"))      # no metadata: defaults
+    saved, reason = m.find_qmap_metadata(qmap_file)
+    assert saved is not None and reason == ""
+    taken = m.load_qmap_metadata(qmap_file)
+
+    assert taken["swing_angle_horizontal"] == 0.5 and taken["energy"] == 9.0
+    assert (taken["beam_center_x"], taken["beam_center_y"]) == (31.0, 22.0)
+    assert "detector_shape_x" not in taken and "meta_fname" not in taken
+    for key, value in taken.items():
+        assert m.dset.metadata[key] == value
+    # the q-map is recomputed with it: the one of the first scan
+    np.testing.assert_allclose(m.qmap["q"], first.qmap["q"])
+    assert m.get_center("xy") == pytest.approx(first.get_center("xy"))
+    # nothing is a default any more, so saving has nothing to warn about
+    assert m.default_metadata_keys() == [] and _origins(_save(m, tmp_path, "b.hdf"))[
+        "detector_distance"
+    ] == "edited"
+
+
+def test_a_default_that_is_taken_from_a_qmap_file_stays_a_default(tmp_path):
+    first = _model(_scan(tmp_path))                   # defaults
+    first.update_parameters({"energy": 9.0})
+    qmap_file = _save(first, tmp_path)
+
+    m = _model(_scan(tmp_path, RAW, name="other.h5"))  # real metadata
+    m.load_qmap_metadata(qmap_file)
+    origins = _origins(_save(m, tmp_path, "b.hdf"))
+    assert origins["detector_distance"] == "default"   # nobody ever gave it
+    assert origins["energy"] == "edited"
+    assert "detector_distance" in m.default_metadata_keys()
+
+
+def test_geometry_is_not_taken_from_a_file_that_has_none_to_give(tmp_path):
+    first = _model(_scan(tmp_path, RAW))
+    qmap_file = _save(first, tmp_path)
+    m = _model(_scan(tmp_path, name="other.h5"))
+    before = dict(m.dset.metadata)
+
+    # a TIFF, an HDF file of something else, a q-map without the mark of
+    # pySimpleMask, and one that was saved without its geometry
+    tif = tmp_path / "mask.tif"
+    tifffile.imwrite(tif, np.ones((H, W), np.uint8), photometric="minisblack")
+    unmarked = tmp_path / "unmarked.hdf"
+    bare = tmp_path / "bare.hdf"
+    for path in (unmarked, bare):
+        with h5py.File(qmap_file, "r") as src, h5py.File(path, "w") as dst:
+            src.copy("/qmap", dst)
+    with h5py.File(unmarked, "r+") as f:
+        del f["/qmap"].attrs["creator"]
+    with h5py.File(bare, "r+") as f:
+        del f["/qmap/metadata"]
+    for fname in (tif, _scan(tmp_path, name="raw.h5"), unmarked, bare,
+                  tmp_path / "missing.hdf"):
+        saved, reason = m.find_qmap_metadata(str(fname))
+        assert saved is None and "not a q-map file of pySimpleMask" in reason
+        assert m.load_qmap_metadata(str(fname)) == {}
+    assert m.dset.metadata == before
+
+
+def test_geometry_of_another_detector_is_not_taken(tmp_path):
+    qmap_file = _save(_model(_scan(tmp_path, RAW)), tmp_path)
+    other = tmp_path / "wide.h5"
+    with h5py.File(other, "w") as f:
+        f["/entry/data/data"] = np.ones((4, H, W + 8), np.uint16)
+    m = _model(str(other))
+    saved, reason = m.find_qmap_metadata(qmap_file)
+    assert saved is None and reason == f"its geometry is that of a {H} x {W} image"
+    assert m.load_qmap_metadata(qmap_file) == {}
+
+
 # ------------------------------------------------- reading a result file back
 def _as_result_file(qmap_file, path):
     """What boost_corr makes of a qmap file: /qmap copied to /xpcs/qmap."""

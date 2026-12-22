@@ -322,6 +322,13 @@ class Ui_SimpleMask(object):
 
         self.gridLayout_12.addWidget(self.comboBox_hdffile_path, 1, 1, 1, 2)
 
+        self.checkBox_maskfile_metadata = QCheckBox(self.groupBox_8)
+        self.checkBox_maskfile_metadata.setObjectName(u"checkBox_maskfile_metadata")
+        self.checkBox_maskfile_metadata.setEnabled(False)
+        self.checkBox_maskfile_metadata.setChecked(True)
+
+        self.gridLayout_12.addWidget(self.checkBox_maskfile_metadata, 2, 1, 1, 2)
+
 
         self.gridLayout_17.addLayout(self.gridLayout_12, 1, 0, 1, 1)
 
@@ -1586,6 +1593,7 @@ class Ui_SimpleMask(object):
         self.label_32.setText(QCoreApplication.translate("SimpleMask", u"HDF path:", None))
         self.maskfile_fname.setText("")
         self.btn_select_maskfile.setText(QCoreApplication.translate("SimpleMask", u"...", None))
+        self.checkBox_maskfile_metadata.setText(QCoreApplication.translate("SimpleMask", u"Load Metadata", None))
         self.MaskWidget.setTabText(self.MaskWidget.indexOf(self.tab_6), QCoreApplication.translate("SimpleMask", u"Blemish/Files", None))
         self.label_14.setText(QCoreApplication.translate("SimpleMask", u"color:", None))
         self.plot_width.setSpecialValueText("")

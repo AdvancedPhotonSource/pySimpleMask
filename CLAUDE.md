@@ -230,6 +230,17 @@ A reader marks defaults in `metadata_defaults` (its `_get_metadata` adds the key
 file gave); `metadata_loaded` is the snapshot that tells an edited value. A partition
 that was loaded, not computed, has no provenance and is saved without one.
 
+`reader/metadata.read_saved_metadata(fname)` reads that geometry back, from `/qmap` or
+`/xpcs/qmap`, only where the group carries `creator == "pysimplemask"` and has a
+`metadata` subgroup (q-maps saved before those existed give nothing).
+`SimpleMaskModel.find_qmap_metadata(fname)` adds the checks against the loaded image
+(same shape and scattering geometry; returns the reason when there is nothing to take)
+and `load_qmap_metadata(fname)` sets the values and recomputes the q-map; a value that
+was a default in the file stays one (`FileReader.take_saved_metadata`). In the GUI this
+is the **Load Metadata** checkbox of the Blemish/Files tab: enabled by
+`_sync_maskfile_metadata_box` (on a new file name and on a new dataset), acted on in
+`mask_apply("mask_file")`, never on Evaluate.
+
 ## Conventions
 
 - Keep `core/` Qt-free: never import PySide6/pyqtgraph there. The headless test

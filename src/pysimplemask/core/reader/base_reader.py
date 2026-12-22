@@ -338,6 +338,27 @@ class FileReader(object):
         if new_metadata:
             self.metadata.update(new_metadata)
 
+    def take_saved_metadata(self, values, origins):
+        """Set the geometry values that were saved with a partition (see
+        ``reader.metadata.read_saved_metadata``): those that this reader has,
+        but for the shape of the image. A value that was a default there is
+        still one here; the others count as edited.
+
+        Returns the values that were set.
+        """
+        taken = {}
+        for key, value in values.items():
+            if key not in self.metadata or key in _HIDDEN_METADATA_KEYS:
+                continue
+            if isinstance(self.metadata[key], str):
+                continue
+            self.metadata[key] = value
+            if origins.get(key) == "default":
+                self.metadata_loaded[key] = value
+                self.metadata_defaults.add(key)
+            taken[key] = value
+        return taken
+
     def compute_qmap(self):
         # Always derive detector shape from the actual scattering image so that
         # a manually-edited ParameterTree value (detector_shape_x/y) or a
