@@ -844,6 +844,20 @@ class SimpleMaskModel(object):
         saved["keys"] = keys
         return saved, ""
 
+    def find_qmap_center(self, fname, mode="vh"):
+        """Where the beam center would be shown (as ``get_center`` gives it)
+        once the geometry of the file ``fname`` is loaded. None if the file
+        gives no beam center for the loaded image. Nothing is changed."""
+        saved, _ = self.find_qmap_metadata(fname)
+        if saved is None:
+            return None
+        if "beam_center_x" not in saved["keys"] and "beam_center_y" not in saved["keys"]:
+            return None
+        would_be = self.dset.resolve_saved_metadata(
+            saved["values"], saved["display_center"]
+        )
+        return self.dset.get_center(mode=mode, metadata=would_be)
+
     def load_qmap_metadata(self, fname):
         """Take what the file ``fname`` has of the geometry (see
         ``find_qmap_metadata``) for the loaded image, and recompute the q-map

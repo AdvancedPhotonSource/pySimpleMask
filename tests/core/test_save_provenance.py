@@ -472,6 +472,29 @@ def test_an_older_qmap_gives_the_part_it_has(tmp_path):
     assert m.dset.metadata["beam_center_x"] == pytest.approx(first.get_center("xy")[0])
 
 
+def test_the_center_that_a_file_would_give_is_told_without_loading_it(tmp_path):
+    first = _model(_scan(tmp_path, RAW))             # swing 0.5, center (30, 20)
+    qmap_file = _save(first, tmp_path)
+    older = _older_qmap(qmap_file, tmp_path / "older.hdf")
+    shown = first.get_center("vh")                   # the swing shift is in it
+    assert shown[1] != pytest.approx(30.0)
+
+    m = _model(_scan(tmp_path, name="other.h5"))     # defaults, no swing
+    before = dict(m.dset.metadata)
+    for fname in (qmap_file, older):
+        assert m.find_qmap_center(fname) == pytest.approx(shown)
+        assert m.find_qmap_center(fname, mode="xy") == pytest.approx(shown[::-1])
+    assert m.dset.metadata == before
+    # and it is where the center is once the file is loaded
+    m.load_qmap_metadata(older)
+    assert m.get_center("vh") == pytest.approx(shown)
+
+    # a file that gives no beam center gives none to tell
+    no_center = _older_qmap(qmap_file, tmp_path / "energy.hdf", keep=("energy",))
+    assert m.find_qmap_center(no_center) is None
+    assert m.find_qmap_center(str(tmp_path / "missing.hdf")) is None
+
+
 def test_a_single_value_is_enough(tmp_path):
     first = _model(_scan(tmp_path, RAW))
     partial = _older_qmap(_save(first, tmp_path), tmp_path / "partial.hdf",

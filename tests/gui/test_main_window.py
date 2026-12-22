@@ -1432,9 +1432,11 @@ def test_saving_a_qmap_of_edited_metadata_has_nothing_to_add(
     assert dialog.informativeText() == ""
 
 
-def _qmap_file_of_another_scan(tmp_path, shape=(20, 24)):
+def _qmap_file_of_another_scan(tmp_path, shape=(20, 24), swing=0.25):
     """A q-map saved by pySimpleMask, with a geometry unlike the defaults and
-    a mask that removes the first two rows."""
+    a mask that removes the first two rows. With the swing angle 0.25 the
+    beam is 400 pixels off the image; with 0.002 it is on it, 3 pixels from
+    the center of the metadata."""
     from pysimplemask.core import SimpleMaskModel
 
     scan = tmp_path / "first.h5"
@@ -1443,7 +1445,7 @@ def _qmap_file_of_another_scan(tmp_path, shape=(20, 24)):
     m = SimpleMaskModel()
     assert m.read_data(str(scan), beamline="APS_8IDI", num_frames=0)
     m.update_parameters({
-        "energy": 9.5, "detector_distance": 7.0, "swing_angle_horizontal": 0.25,
+        "energy": 9.5, "detector_distance": 7.0, "swing_angle_horizontal": swing,
         "beam_center_x": 11.0, "beam_center_y": 9.0,
     })
     m.mask_evaluate("mask_list", zero_loc=np.array([[0, 1], [3, 3]]))
@@ -1561,6 +1563,139 @@ def test_applying_the_mask_of_a_qmap_loads_its_metadata(qapp, tmp_path):
     message = gui.statusbar.currentMessage()
     assert message.startswith("Metadata loaded from first_qmap.hdf")
     assert "swing_angle_horizontal" in message
+
+
+def _maskfile_center_marker(gui):
+    """(x, y, symbol) of the × at the beam center of the mask file; None if
+    there is none on the canvas."""
+    item = gui.mp1.roi.get("center_maskfile")
+    if item is None:
+        return None
+    assert item.scene() is not None
+    x, y = item.getData()
+    return float(x[0]), float(y[0]), item.opts["symbol"]
+
+
+def test_evaluate_marks_the_beam_center_of_the_mask_file(qapp, tmp_path):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot_center.setChecked(True)
+    gui.update_parameters(new_center_vh=(5.0, 6.0))      # its own, on the image
+    qmap_file = _qmap_file_of_another_scan(tmp_path, swing=0.002)
+    with h5py.File(qmap_file, "r") as f:        # where the beam is, swing included
+        beam_xy = (f["/qmap/beam_center_x"][()], f["/qmap/beam_center_y"][()])
+    assert beam_xy == pytest.approx((14.258, 9.0), abs=1e-3)
+    before = dict(gui.sm.dset.metadata)
+    _select_mask_file(gui, qmap_file)
+    assert _maskfile_center_marker(gui) is None          # not before Evaluate
+
+    gui.mask_evaluate("mask_file")
+
+    x, y, symbol = _maskfile_center_marker(gui)
+    assert symbol == "x" and (x, y) == pytest.approx(beam_xy)
+    assert gui.sm.dset.metadata == before                # nothing is loaded
+    assert "× marks the beam center of the file" in gui.statusbar.currentMessage()
+    # the center of the image has its own marker, a +, somewhere else
+    own = gui.mp1.roi["center"]
+    assert own.opts["symbol"] == "+"
+    assert tuple(float(v[0]) for v in own.getData()) == (6.0, 5.0)
+    # the × is there on any channel, and after a redraw
+    gui.plot_index.setCurrentIndex(_plot_index("scattering"))
+    assert _maskfile_center_marker(gui)[:2] == pytest.approx(beam_xy)
+    gui.plot()
+    assert _maskfile_center_marker(gui)[:2] == pytest.approx(beam_xy)
+
+    # Apply loads the center: the × goes, the + is where it was
+    gui.mask_apply("mask_file")
+    assert _maskfile_center_marker(gui) is None
+    assert gui.sm.get_center("xy") == pytest.approx(beam_xy)
+    own = gui.mp1.roi["center"]
+    assert tuple(float(v[0]) for v in own.getData()) == pytest.approx(beam_xy)
+
+
+def test_no_center_is_marked_when_load_metadata_is_off(qapp, tmp_path):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot()
+    _select_mask_file(gui, _qmap_file_of_another_scan(tmp_path, swing=0.002))
+    box = gui.checkBox_maskfile_metadata
+
+    box.setChecked(False)
+    gui.mask_evaluate("mask_file")
+    assert _maskfile_center_marker(gui) is None
+    assert "beam center" not in gui.statusbar.currentMessage()
+
+    box.setChecked(True)
+    gui.mask_evaluate("mask_file")
+    assert _maskfile_center_marker(gui) is not None
+    box.setChecked(False)                  # Apply would not take it any more
+    assert _maskfile_center_marker(gui) is None
+
+
+def test_a_center_far_from_the_image_is_not_marked(qapp, tmp_path):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot()
+    qmap_file = _qmap_file_of_another_scan(tmp_path)
+    # one image size off is still marked, more than that is not
+    for center_x, marked in ((-20.0, True), (47.0, True), (49.0, False), (-25.0, False)):
+        with h5py.File(qmap_file, "r+") as f:
+            f["/qmap/metadata/beam_center_x"][()] = center_x
+            f["/qmap/metadata/swing_angle_horizontal"][()] = 0.0
+        _select_mask_file(gui, qmap_file)
+        gui.mask_evaluate("mask_file")
+        marker = _maskfile_center_marker(gui)
+        message = gui.statusbar.currentMessage()
+        if marked:
+            assert marker[0] == pytest.approx(center_x)
+        else:
+            assert marker is None
+            assert f"(x = {center_x:.2f}, y = 9.00) is too far off" in message
+
+
+def test_a_file_without_a_beam_center_marks_none(qapp, tmp_path):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot()
+    qmap_file = _qmap_file_of_another_scan(tmp_path)
+    no_center = str(tmp_path / "no_center.hdf")
+    with h5py.File(qmap_file, "r") as src, h5py.File(no_center, "w") as dst:
+        src.copy("/qmap", dst)
+        del dst["/qmap/metadata"]
+        del dst["/qmap/beam_center_x"], dst["/qmap/beam_center_y"]
+    _select_mask_file(gui, no_center)
+    assert gui.checkBox_maskfile_metadata.isEnabled()    # it has the energy
+
+    gui.mask_evaluate("mask_file")
+
+    assert _maskfile_center_marker(gui) is None
+    assert "beam center" not in gui.statusbar.currentMessage()
+
+
+def test_the_marked_center_goes_with_the_preview_it_is_of(qapp, tmp_path):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot()
+    qmap_file = _qmap_file_of_another_scan(tmp_path, swing=0.002)
+
+    def marked():
+        _select_mask_file(gui, qmap_file)
+        gui.mask_evaluate("mask_file")
+        assert _maskfile_center_marker(gui) is not None
+
+    marked()            # another file name
+    gui.maskfile_fname.setText(str(tmp_path / "another.hdf"))
+    assert _maskfile_center_marker(gui) is None
+
+    marked()            # the preview of another mask
+    gui.mask_evaluate("mask_threshold")
+    assert _maskfile_center_marker(gui) is None
+
+    marked()            # another image
+    gui.fname.setText(gui.sm.dset.fname)
+    gui.comboBox_beamline.setCurrentText("APS_8IDI")
+    assert gui.load()
+    assert _maskfile_center_marker(gui) is None
+
+    marked()            # an edit of the geometry keeps it: the file has it all
+    kept = _maskfile_center_marker(gui)
+    gui.update_parameters(new_center_vh=(3.0, 4.0))
+    assert _maskfile_center_marker(gui)[:2] == pytest.approx(kept[:2])
 
 
 def test_unchecked_load_metadata_applies_the_mask_alone(qapp, tmp_path):

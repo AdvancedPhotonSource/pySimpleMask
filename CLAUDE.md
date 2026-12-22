@@ -245,6 +245,13 @@ detector shape or scattering geometry: any file with a key is offered. In the GU
 is the **Load Metadata** checkbox of the Blemish/Files tab: enabled by
 `_sync_maskfile_metadata_box` (on a new file name and on a new dataset) whenever the
 file has a key, acted on in `mask_apply("mask_file")`, never on Evaluate.
+Evaluate of `mask_file` only previews the center: with the box enabled and checked,
+`_preview_maskfile_center` asks `SimpleMaskModel.find_qmap_center(fname)` (the display
+center that loading would give; `FileReader.resolve_saved_metadata` is the
+non-mutating half of `take_saved_metadata`) and, if `_near_canvas` (within one image
+size, the rule of the `+` marker too), keeps it in `_maskfile_center` and draws an `×`
+(canvas label `center_maskfile`), which `plot()` redraws. It is dropped by any Apply,
+an Evaluate of another target, a new file name or dataset, and unchecking the box.
 `XPCSResultReader` still takes the subgroup only when it is complete and of its own
 scattering geometry, else the scalars as before.
 

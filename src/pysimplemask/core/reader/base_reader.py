@@ -345,42 +345,51 @@ class FileReader(object):
             return False
         return not isinstance(self.metadata[key], str)
 
-    def take_saved_metadata(self, values, origins, display_center=None):
-        """Set the geometry values that were saved with a partition (see
-        ``reader.metadata.read_saved_metadata``): those of them that this
-        reader has, which can be a part. A value that was a default there is
-        still one here; the others count as edited.
+    def resolve_saved_metadata(self, values, display_center=None):
+        """What ``take_saved_metadata`` would set, as key -> value. Nothing is
+        changed.
+
+        ``values`` are geometry values that were saved with a partition (see
+        ``reader.metadata.read_saved_metadata``); those of them that this
+        reader has are kept, which can be a part.
 
         ``display_center`` is a beam center given as the point where the
-        direct beam meets the detector plane, as an older q-map has it. The
-        center of the metadata is set so that the beam meets it there, with
-        the distance, pixel size and swing angles that hold once ``values``
-        are set: the swing angles of the file if it has them, else the
-        present ones.
-
-        Returns the values that were set.
+        direct beam meets the detector plane, as an older q-map has it. It
+        gives the center of the metadata that puts the beam there, with the
+        distance, pixel size and swing angles that hold once ``values`` are
+        set: the swing angles of the file if it has them, else the present
+        ones.
         """
-        taken = {}
-        for key, value in values.items():
-            if not self.takes_metadata(key):
-                continue
-            self.metadata[key] = value
-            if origins.get(key) == "default":
-                self.metadata_loaded[key] = value
-                self.metadata_defaults.add(key)
-            taken[key] = value
-
+        taken = {
+            key: value for key, value in values.items() if self.takes_metadata(key)
+        }
         if display_center:
+            meta = {**self.metadata, **taken}
             shift_v, shift_h = compute_display_center(
                 (0.0, 0.0),
-                self.metadata["detector_distance"],
-                self.metadata["pixel_size"],
-                self.metadata.get("swing_angle_horizontal", 0),
-                self.metadata.get("swing_angle_vertical", 0),
+                meta["detector_distance"],
+                meta["pixel_size"],
+                meta.get("swing_angle_horizontal", 0),
+                meta.get("swing_angle_vertical", 0),
             )
             for key, shift in (("beam_center_x", shift_h), ("beam_center_y", shift_v)):
                 if key in display_center and self.takes_metadata(key):
-                    self.metadata[key] = taken[key] = display_center[key] - shift
+                    taken[key] = display_center[key] - shift
+        return taken
+
+    def take_saved_metadata(self, values, origins, display_center=None):
+        """Set the geometry values that were saved with a partition: those
+        that ``resolve_saved_metadata`` gives. A value that was a default
+        there is still one here; the others count as edited.
+
+        Returns the values that were set.
+        """
+        taken = self.resolve_saved_metadata(values, display_center)
+        for key, value in taken.items():
+            self.metadata[key] = value
+            if key in values and origins.get(key) == "default":
+                self.metadata_loaded[key] = value
+                self.metadata_defaults.add(key)
         return taken
 
     def compute_qmap(self):
@@ -396,15 +405,19 @@ class FileReader(object):
         labels = list(DISPLAY_FIELD) + list(self.qmap.keys())
         return self.qmap, self.qmap_unit, labels
 
-    def get_center(self, mode="vh"):
+    def get_center(self, mode="vh", metadata=None):
+        """Where the direct beam meets the detector plane, the shift of the
+        swing angles included: the center that is shown. With ``metadata``,
+        where it would be if those values were set."""
         if mode not in ("xy", "vh"):
             raise ValueError(f"mode must be 'xy' or 'vh', got {mode!r}")
+        meta = self.metadata if metadata is None else {**self.metadata, **metadata}
         display_center = compute_display_center(
-            (self.metadata["beam_center_y"], self.metadata["beam_center_x"]),
-            self.metadata["detector_distance"],
-            self.metadata["pixel_size"],
-            self.metadata.get("swing_angle_horizontal", 0),
-            self.metadata.get("swing_angle_vertical", 0),
+            (meta["beam_center_y"], meta["beam_center_x"]),
+            meta["detector_distance"],
+            meta["pixel_size"],
+            meta.get("swing_angle_horizontal", 0),
+            meta.get("swing_angle_vertical", 0),
         )
         if mode == "xy":
             return (display_center[1], display_center[0])

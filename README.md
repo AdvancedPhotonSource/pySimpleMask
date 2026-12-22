@@ -28,6 +28,10 @@ and a **headless Python API** that can drive the full pipeline from scripts.
     swing angles of the image are kept. What the file does not have is left as it
     is. The box is greyed out only for a file that has none of the values (a TIFF,
     an HDF file of something else); its tooltip lists what the file gives.
+    **Evaluate** loads nothing, but with the box checked it marks with a red **×**
+    where the beam center of the file would be, so it can be compared with the
+    image before Apply. A center further than one image size off the image is
+    not marked; the status bar gives its position instead.
   - Manual pixel selection by click or coordinate list.
   - **Outlier removal** — two ways to group the pixels that should look alike:
     - *CircularRings*: SAXS 1-D azimuthal average comparison per q-ring.

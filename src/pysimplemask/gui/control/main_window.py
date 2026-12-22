@@ -174,6 +174,9 @@ def _find_hdf_datasets_matching_shape(fname, target_shape, max_depth=5):
     return matching
 
 
+# canvas label of the × that Evaluate puts at the beam center of the mask file
+_MASKFILE_CENTER_KEY = "center_maskfile"
+
 _APPLY_TIP_READY = "Apply the evaluated mask for the currently active tab into the working mask"
 _APPLY_TIP_DISABLED = "Evaluate a mask first — Apply will become available after Evaluate"
 
@@ -208,6 +211,9 @@ class SimpleMaskGUI(QMainWindow, Ui):
 
         # Frame controls are disabled until a rawdata channel is active
         self._raw_total_frames = 0   # set by load() for frame-average range calculation
+        # (row, col) of the × at the beam center of the mask file, while the
+        # preview that Evaluate made of that file holds
+        self._maskfile_center = None
         self._selected_total_frames = 0   # frames of the file in the fname box; 0 if not known
         self.label_frame.setEnabled(False)
         self.horizontalSlider_frame.setEnabled(False)
@@ -285,6 +291,9 @@ class SimpleMaskGUI(QMainWindow, Ui):
         # mask_file
         self.btn_select_maskfile.clicked.connect(self.select_maskfile)
         self.maskfile_fname.textChanged.connect(self._sync_maskfile_metadata_box)
+        self.checkBox_maskfile_metadata.toggled.connect(
+            self._on_maskfile_metadata_toggled
+        )
 
         # draw method / array
         self.model_draw = DrawGroupTableModel()
@@ -1086,7 +1095,15 @@ class SimpleMaskGUI(QMainWindow, Ui):
             kwargs = {"constraints": self.model._data}
 
         msg = self.sm.mask_evaluate(target, **kwargs)
-        self.statusbar.showMessage(unavailable or f"{msg}{blocks_used}", 10000)
+        if target == "mask_file":
+            center_note = self._preview_maskfile_center()
+        else:
+            # the preview is no longer that of the mask file
+            self._clear_maskfile_center()
+            center_note = ""
+        self.statusbar.showMessage(
+            unavailable or f"{msg}{blocks_used}{center_note}", 10000
+        )
         self._show_channel("preview")
         return
 
@@ -1134,6 +1151,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
             # own remove handle, or right-click > Remove on the draw table).
             self._update_groupindex_checkbox_enabled()
 
+        # the preview is used up: a loaded center is the center of the image now
+        self._clear_maskfile_center()
         self.plot()
         self.plot_index.setCurrentIndex(_plot_index("scattering * mask"))
 
@@ -1339,6 +1358,10 @@ class SimpleMaskGUI(QMainWindow, Ui):
             self.sm.dset.set_center_vh(new_center_vh)
         self.sm.update_parameters()
         self.display_metadata()
+        if self._maskfile_center is not None:
+            # where a file that gives a part of the geometry puts the beam
+            # depends on the values of the image
+            self._preview_maskfile_center()
         self.plot()
 
     def _dialog_dir(self) -> str:
@@ -1418,7 +1441,9 @@ class SimpleMaskGUI(QMainWindow, Ui):
         "the metadata, and recompute the q-map with it.\n"
         "A q-map or result file gives what it has, which can be a part:\n"
         "a q-map of an older pySimpleMask has no swing angles, so those of\n"
-        "the image are kept. What the file does not have is left as it is."
+        "the image are kept. What the file does not have is left as it is.\n"
+        "Evaluate loads nothing, but marks with an × where the beam center\n"
+        "of the file would be, if that is on the image or near it."
     )
 
     def _sync_maskfile_metadata_box(self, *_args) -> None:
@@ -1426,6 +1451,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
         geometry values of the image, be it a part of them. A file that has
         none (a TIFF, an HDF file of something else) greys it out. The
         tooltip tells what the file gives, or why it gives nothing."""
+        # another file or another image: the × is not of them
+        self._clear_maskfile_center()
         fname = self.maskfile_fname.text()
         saved, reason = None, "no mask file is selected"
         if fname:
@@ -1438,6 +1465,52 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.checkBox_maskfile_metadata.setToolTip(
             f"{self._MASKFILE_METADATA_TIP}\n\n{note}"
         )
+
+    def _near_canvas(self, row, col) -> bool:
+        """Whether the point is on the image or within one image size of it.
+        A marker further off is not drawn."""
+        h, w = self.sm.shape
+        return -w < col < 2 * w and -h < row < 2 * h
+
+    def _preview_maskfile_center(self) -> str:
+        """On Evaluate of the mask file: mark with an × where the beam center
+        will be once the geometry of the file is loaded, if "Load Metadata"
+        is on, the file has a beam center, and that is not far from the
+        image. Returns a note on it for the status bar."""
+        self._clear_maskfile_center()
+        box = self.checkBox_maskfile_metadata
+        if not (box.isEnabled() and box.isChecked()):
+            return ""
+        center = self.sm.find_qmap_center(self.maskfile_fname.text(), mode="vh")
+        if center is None:
+            return ""
+        row, col = center
+        where = f"x = {col:.2f}, y = {row:.2f}"
+        if not self._near_canvas(row, col):
+            return f"; the beam center of the file ({where}) is too far off to be marked"
+        self._maskfile_center = (row, col)
+        self._draw_maskfile_center()
+        return f"; × marks the beam center of the file ({where})"
+
+    def _draw_maskfile_center(self) -> None:
+        if self._maskfile_center is None:
+            return
+        row, col = self._maskfile_center
+        t = pg.ScatterPlotItem()
+        t.addPoints(
+            x=[col], y=[row], symbol="x", size=18,
+            pen=pg.mkPen("w"), brush=pg.mkBrush("r"),
+        )
+        self.mp1.add_item(t, label=_MASKFILE_CENTER_KEY)
+
+    def _clear_maskfile_center(self) -> None:
+        self._maskfile_center = None
+        self.mp1.remove_item(_MASKFILE_CENTER_KEY)
+
+    def _on_maskfile_metadata_toggled(self, checked: bool) -> None:
+        # unchecked: Apply will not take the center that the × stands for
+        if not checked:
+            self._clear_maskfile_center()
 
     def _load_maskfile_metadata(self) -> None:
         """When the mask of the file is applied: take the geometry of the
@@ -1724,13 +1797,14 @@ class SimpleMaskGUI(QMainWindow, Ui):
             vb.setRange(xRange=saved_range[0], yRange=saved_range[1], padding=0)
         if plot_center:
             center = self.sm.get_center(mode="vh")
-            h, w = self.sm.shape
             row, col = center[0], center[1]
             # Only draw if the center is within ±1 image dimension of the canvas.
-            if -w < col < 2 * w and -h < row < 2 * h:
+            if self._near_canvas(row, col):
                 t = pg.ScatterPlotItem()
                 t.addPoints(x=[col], y=[row], symbol="+", size=15)
                 self.mp1.add_item(t, label="center")
+        # mp1.clear() above took the × of the mask file's center off as well
+        self._draw_maskfile_center()
 
     def _on_selector_type_changed(self, sl_type):
         self.spinBox_num_edges.setEnabled(sl_type == "Polygon")
