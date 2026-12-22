@@ -1,0 +1,406 @@
+# Copyright © UChicago Argonne LLC
+# See LICENSE file for details
+"""What save_partition writes next to the partition: the geometry as in the
+parameter tree, where each value is from, and how the mask was made."""
+
+import json
+import logging
+
+import h5py
+import numpy as np
+import pytest
+import tifffile
+
+from pysimplemask.core import SimpleMaskModel
+from pysimplemask.core.partition import hash_numpy_dict
+from pysimplemask.core.reader.beamlines.aps_8idi import (
+    DEFAULT_METADATA,
+    METADATA_KEYMAPS,
+    OPTIONAL_FIELDS,
+)
+
+H, W = 48, 64
+NUM_FRAMES = 16
+HOT = (10, 40)
+
+# raw fields of an 8-ID-I metadata file: a center of (30.0, 20.0) at zero swing
+RAW = {
+    "energy": 8.0,
+    "detector_distance": 8.5,
+    "swing_angle_horizontal": 0.5,
+    "swing_angle_vertical": 0.0,
+    "x_pixel_size": 7.5e-5,
+    "y_pixel_size": 7.5e-5,
+    "ccdx": 0.0,
+    "ccdy": 0.0,
+    "ccdx0": 0.0,
+    "ccdy0": 0.0,
+    "bcx0": 30.0,
+    "bcy0": 20.0,
+}
+
+
+def _frames():
+    frames = np.random.default_rng(3).poisson(20.0, (NUM_FRAMES, H, W))
+    frames[:, HOT[0], HOT[1]] = 2000
+    return frames.astype(np.uint16)
+
+
+def _scan(tmp_path, raw=None, name="scan.h5"):
+    """A scan, with the metadata fields ``raw`` in the same file (none: the
+    reader falls back to its defaults)."""
+    path = tmp_path / name
+    with h5py.File(path, "w") as f:
+        f["/entry/data/data"] = _frames()
+        for key, value in (raw or {}).items():
+            f[METADATA_KEYMAPS[key]] = value
+    return str(path)
+
+
+def _model(path, **kwargs):
+    m = SimpleMaskModel()
+    assert m.read_data(path, beamline="APS_8IDI", num_frames=0, **kwargs)
+    return m
+
+
+def _save(m, tmp_path, name="qmap.hdf"):
+    m.compute_partition(mode="q-phi", dq_num=3, sq_num=6, dp_num=1, sp_num=1)
+    out = str(tmp_path / name)
+    m.save_partition(out)
+    return out
+
+
+def _processing(fname):
+    with h5py.File(fname, "r") as f:
+        return json.loads(f["/qmap/processing"][()])
+
+
+def _origins(fname):
+    with h5py.File(fname, "r") as f:
+        grp = f["/qmap/metadata"]
+        return {key: grp[key].attrs["origin"] for key in grp}
+
+
+# ----------------------------------------------------------------- geometry
+def test_metadata_group_has_the_geometry_of_the_parameter_tree(tmp_path):
+    path = _scan(tmp_path, RAW)
+    out = _save(_model(path), tmp_path)
+
+    with h5py.File(out, "r") as f:
+        grp = f["/qmap/metadata"]
+        assert grp.attrs["beamline"] == "APS_8IDI"
+        assert grp.attrs["scattering_geometry"] == "Transmission"
+        assert grp.attrs["metadata_file"] == path
+        assert grp["swing_angle_horizontal"][()] == 0.5
+        assert grp["swing_angle_horizontal"].attrs["unit"] == "degree"
+        assert grp["swing_angle_vertical"][()] == 0.0
+        assert grp["energy"][()] == 8.0 and grp["energy"].attrs["unit"] == "keV"
+        assert grp["detector_distance"][()] == 8.5
+        assert (grp["detector_shape_y"][()], grp["detector_shape_x"][()]) == (H, W)
+
+        # the center of the parameter tree, and the one the swing angle shifts
+        assert (grp["beam_center_x"][()], grp["beam_center_y"][()]) == (30.0, 20.0)
+        shift = 8.5 * np.tan(np.deg2rad(0.5)) / 7.5e-5
+        assert f["/qmap/beam_center_x"][()] == pytest.approx(30.0 + shift)
+        assert f["/qmap/beam_center_y"][()] == pytest.approx(20.0)
+        assert "swing" in f["/qmap/beam_center_x"].attrs["description"]
+
+    origins = _origins(out)
+    assert origins.pop("detector_shape_x") == origins.pop("detector_shape_y") == "image"
+    assert set(origins.values()) == {"file"}
+
+
+def test_default_metadata_is_marked_and_warned_about(tmp_path, caplog):
+    m = _model(_scan(tmp_path))     # no metadata anywhere
+    with caplog.at_level(logging.WARNING, logger="pysimplemask.core.model"):
+        out = _save(m, tmp_path)
+
+    with h5py.File(out, "r") as f:
+        grp = f["/qmap/metadata"]
+        assert grp.attrs["metadata_file"] == "default_metadata"
+        assert grp["energy"][()] == DEFAULT_METADATA["energy"]
+    origins = _origins(out)
+    geometry = set(origins) - {"detector_shape_x", "detector_shape_y"}
+    assert {origins[key] for key in geometry} == {"default"}
+    assert set(m.default_metadata_keys()) == geometry
+    assert "default values" in caplog.text and "detector_distance" in caplog.text
+
+
+def test_metadata_of_a_file_is_not_warned_about(tmp_path, caplog):
+    m = _model(_scan(tmp_path, RAW))
+    with caplog.at_level(logging.WARNING, logger="pysimplemask.core.model"):
+        _save(m, tmp_path)
+    assert m.default_metadata_keys() == []
+    assert "default values" not in caplog.text
+
+
+def test_an_edited_value_is_no_longer_a_default(tmp_path):
+    m = _model(_scan(tmp_path))
+    m.update_parameters({"energy": 11.0})
+    m.dset.set_center_vh((22.0, 31.0))      # what finding the center does
+    m.update_parameters()
+    origins = _origins(_save(m, tmp_path))
+
+    assert origins["energy"] == "edited"
+    assert origins["beam_center_x"] == origins["beam_center_y"] == "edited"
+    assert origins["detector_distance"] == origins["pixel_size"] == "default"
+    assert "energy" not in m.default_metadata_keys()
+
+    # typed back to what it was: the default again
+    m.update_parameters({"energy": DEFAULT_METADATA["energy"]})
+    assert _origins(_save(m, tmp_path))["energy"] == "default"
+
+
+def test_a_field_that_the_metadata_file_lacks_is_a_default(tmp_path):
+    raw = {key: value for key, value in RAW.items() if key not in OPTIONAL_FIELDS}
+    origins = _origins(_save(_model(_scan(tmp_path, raw)), tmp_path))
+
+    assert origins["swing_angle_horizontal"] == "default"
+    assert origins["swing_angle_vertical"] == "default"
+    assert origins["energy"] == origins["beam_center_x"] == "file"
+
+
+def test_metadata_of_a_tiff_is_all_default(tmp_path):
+    path = tmp_path / "image.tif"
+    tifffile.imwrite(path, _frames()[0], photometric="minisblack")
+    m = SimpleMaskModel()
+    assert m.read_data(str(path), beamline="NativeFiles")
+    out = _save(m, tmp_path)
+
+    with h5py.File(out, "r") as f:
+        assert f["/qmap/metadata"].attrs["metadata_file"] == "default_metadata"
+        assert f["/qmap/metadata"].attrs["beamline"] == "NativeFiles"
+    origins = _origins(out)
+    assert origins["energy"] == origins["swing_angle_horizontal"] == "default"
+
+
+# --------------------------------------------------------------- processing
+def test_processing_tells_the_frames_that_were_averaged(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    assert _processing(_save(m, tmp_path))["frames"] == {
+        "begin_idx": 0, "num_frames": NUM_FRAMES, "num_frames_in_file": NUM_FRAMES,
+    }
+
+    m = SimpleMaskModel()
+    assert m.read_data(_scan(tmp_path, RAW), begin_idx=4, num_frames=6)
+    assert _processing(_save(m, tmp_path))["frames"] == {
+        "begin_idx": 4, "num_frames": 6, "num_frames_in_file": NUM_FRAMES,
+    }
+
+
+def test_processing_tells_how_the_mask_was_made(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+
+    m.mask_evaluate("mask_threshold", low=5, high=1e6, low_enable=False)
+    m.mask_apply("mask_threshold")          # masks nothing: not a step
+
+    m.mask_evaluate("mask_threshold", low=1, high=1000.0)
+    m.mask_apply("mask_threshold")          # the hot pixel
+
+    mask_file = tmp_path / "mask.tif"
+    keep = np.ones((H, W), np.uint8)
+    keep[:2] = 0
+    tifffile.imwrite(mask_file, keep, photometric="minisblack")
+    m.mask_evaluate("mask_file", fname=str(mask_file))
+    m.mask_apply("mask_file")
+
+    m.mask_evaluate("mask_list", zero_loc=np.array([[30, 31], [5, 6]]))
+    m.mask_apply("mask_list")
+
+    m.add_circle((20, 30), 3)
+    m.add_rectangle((40, 10), (4, 4), mode="exclusive")
+    m.evaluate_draw()
+    m.mask_apply("mask_draw")
+
+    q = m.qmap["q"]
+    constraints = [("q", "AND", "Å⁻¹", float(q.min()), float(np.percentile(q, 90)))]
+    m.mask_evaluate("mask_parameter", constraints=constraints)
+    m.mask_apply("mask_parameter")
+
+    steps = _processing(_save(m, tmp_path))["mask_steps"]
+    assert [step["target"] for step in steps] == [
+        "mask_blemish", "mask_threshold", "mask_file", "mask_list", "mask_draw",
+        "mask_parameter",
+    ]
+    blemish, threshold, from_file, pixel_list, draw, parameter = steps
+    assert blemish["source"] == "none" and blemish["masked_pixels"] == 0
+    assert threshold == {
+        "target": "mask_threshold", "masked_pixels": 1, "low": 1.0, "high": 1000.0,
+    }
+    assert from_file["file"] == str(mask_file) and "key" not in from_file
+    assert from_file["masked_pixels"] == 2 * W
+    assert pixel_list == {"target": "mask_list", "masked_pixels": 2}
+    assert (draw["num_rois"], draw["exclusive"], draw["inclusive"]) == (2, 2, 0)
+    assert parameter["constraints"] == [list(constraints[0])]
+
+    with h5py.File(tmp_path / "qmap.hdf", "r") as f:
+        saved_mask = f["/qmap/mask"][()]
+    assert not saved_mask[HOT] and not saved_mask[:2].any()
+
+
+def test_a_threshold_side_that_is_off_is_recorded_as_none(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    m.mask_evaluate("mask_threshold", low=5, high=1000.0, low_enable=False)
+    m.mask_apply("mask_threshold")
+    step = _processing(_save(m, tmp_path))["mask_steps"][-1]
+    assert (step["low"], step["high"]) == (None, 1000.0)
+
+
+def test_processing_tells_the_settings_of_the_outlier_removal(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    m.dset.set_center_vh((H / 2, W / 2))
+    m.update_parameters({"swing_angle_horizontal": 0.0})
+
+    _, zero_loc = m.compute_saxs1d(method="poisson", cutoff=5.0, num=4)
+    assert zero_loc.shape[1] >= 1
+    m.mask_evaluate("mask_outlier", zero_loc=zero_loc)
+    m.mask_apply("mask_outlier")
+    step = _processing(_save(m, tmp_path))["mask_steps"][-1]
+    assert step == {
+        "target": "mask_outlier", "masked_pixels": zero_loc.shape[1],
+        "grouping": "q-rings", "num_rings": 4, "method": "poisson", "cutoff": 5.0,
+        "num_frames": NUM_FRAMES,
+    }
+
+
+def test_outlier_settings_of_boxes_tell_the_region_and_the_blocks(tmp_path):
+    frames = _frames()
+    frames[:, 20, 20] = 0
+    frames[::4, 20, 20] = 80                # flickers at the mean rate
+    path = tmp_path / "flicker.h5"
+    with h5py.File(path, "w") as f:
+        f["/entry/data/data"] = frames
+    m = _model(str(path))
+    region = np.zeros((H, W), dtype=bool)
+    region[8:40, 8:40] = True
+
+    _, zero_loc = m.compute_adjacent_saxs1d(
+        method="temporal", cutoff=5.0, box_size=16, region=region, num_blocks=100
+    )
+    assert (20, 20) in set(zip(*zero_loc.tolist()))
+    m.mask_evaluate("mask_outlier", zero_loc=zero_loc)
+    m.mask_apply("mask_outlier")
+    step = _processing(_save(m, tmp_path))["mask_steps"][-1]
+    assert step["grouping"] == "boxes" and step["box_size"] == 16
+    assert step["method"] == "temporal" and step["region"] == [8, 40, 8, 40]
+    assert step["num_blocks"] == NUM_FRAMES      # no more blocks than frames
+
+
+def test_outlier_settings_go_only_with_the_pixels_they_found(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    m.compute_adjacent_saxs1d(method="poisson", cutoff=5.0, box_size=16)
+    # pixels from elsewhere: nothing is known of how they were found
+    m.mask_evaluate("mask_outlier", zero_loc=np.array([[3], [3]]))
+    m.mask_apply("mask_outlier")
+    step = _processing(_save(m, tmp_path))["mask_steps"][-1]
+    assert step == {"target": "mask_outlier", "masked_pixels": 1}
+
+
+def test_the_beamstop_of_find_center_is_a_step(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    m.dset.set_center_vh((H / 2, W / 2))
+    center = m.find_center(beamstop_diameter=6)
+    m.mask_apply("mask_beamstop")
+    step = _processing(_save(m, tmp_path))["mask_steps"][-1]
+    assert step["target"] == "mask_beamstop" and step["diameter"] == 6.0
+    assert (step["center_row"], step["center_col"]) == (center[0], center[1])
+
+
+def test_an_undone_step_is_not_in_the_record(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    m.mask_evaluate("mask_threshold", low=1, high=1000.0)
+    m.mask_apply("mask_threshold")
+    m.mask_action("undo")
+    assert [s["target"] for s in m.describe_processing()["mask_steps"]] == [
+        "mask_blemish"
+    ]
+    m.mask_action("redo")
+    assert [s["target"] for s in m.describe_processing()["mask_steps"]] == [
+        "mask_blemish", "mask_threshold",
+    ]
+    m.mask_action("reset")
+    assert len(m.describe_processing()["mask_steps"]) <= 1
+
+
+def test_the_record_is_that_of_the_partition_not_of_what_came_after(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    m.compute_partition(mode="q-phi", dq_num=3, sq_num=6, dp_num=1, sp_num=1)
+    # a mask step and an edit without a new partition: the saved one has neither
+    m.mask_evaluate("mask_threshold", low=1, high=1000.0)
+    m.mask_apply("mask_threshold")
+    m.dset.metadata["energy"] = 12.0
+    out = str(tmp_path / "qmap.hdf")
+    m.save_partition(out)
+
+    assert [s["target"] for s in _processing(out)["mask_steps"]] == ["mask_blemish"]
+    with h5py.File(out, "r") as f:
+        assert f["/qmap/mask"][HOT]
+        assert f["/qmap/metadata/energy"][()] == 8.0
+
+
+def test_the_hash_is_that_of_the_partition_alone(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    out = _save(m, tmp_path)
+    with h5py.File(out, "r") as f:
+        assert f["/qmap"].attrs["hash"] == hash_numpy_dict(m.new_partition)
+        # every dataset of before is still there, next to the two additions
+        assert set(m.new_partition) | {"metadata", "processing"} == set(f["/qmap"])
+
+
+# ------------------------------------------------- reading a result file back
+def _as_result_file(qmap_file, path):
+    """What boost_corr makes of a qmap file: /qmap copied to /xpcs/qmap."""
+    with h5py.File(qmap_file, "r") as src, h5py.File(path, "w") as dst:
+        src.copy("/qmap", dst, name="/xpcs/qmap")
+        dst["/xpcs/temporal_mean/scattering_2d"] = np.ones((1, H, W), np.float32)
+    return str(path)
+
+
+def test_a_result_file_gives_back_the_geometry_it_was_made_with(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    result = _as_result_file(_save(m, tmp_path), tmp_path / "result.hdf")
+
+    again = SimpleMaskModel()
+    assert again.read_data(result)
+    assert again.dset.ftype == "XPCS_Result"
+    meta = again.dset.metadata
+    assert meta["swing_angle_horizontal"] == 0.5
+    assert (meta["beam_center_x"], meta["beam_center_y"]) == (30.0, 20.0)
+    # so the q-map is the one of the partition, and the center on screen too
+    np.testing.assert_allclose(again.qmap["q"], m.qmap["q"])
+    assert again.get_center("xy") == pytest.approx(m.get_center("xy"))
+    assert again.dset.describe_metadata()["values"]["energy"]["origin"] == "file"
+
+    # the partition of the file is kept as it is: nothing is known to add
+    out = str(tmp_path / "again.hdf")
+    again.save_partition(out)
+    with h5py.File(out, "r") as f:
+        assert "metadata" not in f["/qmap"] and "processing" not in f["/qmap"]
+
+
+def test_a_default_stays_one_through_a_result_file(tmp_path):
+    m = _model(_scan(tmp_path))
+    m.update_parameters({"energy": 11.0})
+    result = _as_result_file(_save(m, tmp_path), tmp_path / "result.hdf")
+
+    again = SimpleMaskModel()
+    assert again.read_data(result)
+    values = again.dset.describe_metadata()["values"]
+    assert values["detector_distance"]["origin"] == "default"
+    assert values["energy"]["origin"] == "file"      # it was edited: a real value
+
+
+def test_a_result_file_without_the_geometry_reads_as_before(tmp_path):
+    m = _model(_scan(tmp_path, RAW))
+    result = _as_result_file(_save(m, tmp_path), tmp_path / "result.hdf")
+    with h5py.File(result, "r+") as f:
+        del f["/xpcs/qmap/metadata"]
+
+    again = SimpleMaskModel()
+    assert again.read_data(result)
+    meta = again.dset.metadata
+    assert meta["swing_angle_horizontal"] == 0.0
+    assert meta["beam_center_x"] == pytest.approx(m.get_center("xy")[0])
+    values = again.dset.describe_metadata()["values"]
+    assert values["swing_angle_horizontal"]["origin"] == "default"
+    assert values["energy"]["origin"] == "file"

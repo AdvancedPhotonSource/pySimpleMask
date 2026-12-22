@@ -48,6 +48,10 @@ class MaskBase:
         self.zero_loc = None
         self.mtype = "base"
         self.qrings = []
+        # What the last evaluate was asked for, in plain values (numbers,
+        # strings, lists) that end up in the record of how a mask was made;
+        # see MaskAssemble.describe_steps.
+        self.info = {}
 
     def describe(self):
         if self.zero_loc is None:
@@ -92,6 +96,7 @@ class MaskList(MaskBase):
 
     def evaluate(self, zero_loc=None):
         self.zero_loc = zero_loc
+        self.info = {}
 
 
 class MaskFile(MaskBase):
@@ -102,12 +107,14 @@ class MaskFile(MaskBase):
 
     def evaluate(self, fname=None, key=None):
         self.fname = None
+        self.info = {}
         if not os.path.isfile(fname):
             return
 
         _, ext = os.path.splitext(fname)
         mask = None
-        if ext in [".hdf", ".h5", ".hdf5"]:
+        is_hdf = ext in [".hdf", ".h5", ".hdf5"]
+        if is_hdf:
             try:
                 with h5py.File(fname, "r") as f:
                     mask = f[key][()]
@@ -129,6 +136,9 @@ class MaskFile(MaskBase):
         mask = mask <= 0
         self.zero_loc = np.array(np.nonzero(mask))
         self.fname = fname
+        self.info = {"file": os.path.realpath(fname)}
+        if is_hdf:
+            self.info["key"] = key
 
 
 class MaskThreshold(MaskBase):
@@ -145,6 +155,11 @@ class MaskThreshold(MaskBase):
             mask = mask * (saxs_lin < high)
         mask = np.logical_not(mask)
         self.zero_loc = np.array(np.nonzero(mask))
+        # None: that side was not applied
+        self.info = {
+            "low": float(low) if low_enable else None,
+            "high": float(high) if high_enable else None,
+        }
 
 
 class MaskParameter(MaskBase):
@@ -205,6 +220,12 @@ class MaskParameter(MaskBase):
         self.num_groups = len(constraints)
         self.constraints = constraints
         self.row_masks = row_masks
+        self.info = {
+            "constraints": [
+                [str(xmap_name), str(logic), str(unit), float(vbeg), float(vend)]
+                for xmap_name, logic, unit, vbeg, vend in constraints
+            ]
+        }
 
     def find_overlaps(self, mask=None):
         """Pairs of constraint rows whose own (pre AND/OR) candidate masks
@@ -236,6 +257,7 @@ class MaskArray(MaskBase):
         super().__init__(shape=shape)
 
     def evaluate(self, arr=None):
+        self.info = {}
         if arr is not None:
             self.zero_loc = np.array(np.nonzero(arr))
 
@@ -307,13 +329,18 @@ class MaskAssemble:
         # 0: no mask; 1: apply the default mask
         self.mask_ptr_min = 0
         # Parallel to mask_record (same indices, kept in lockstep by apply()
-        # and redo_undo()): the (target, worker_mask) contributions whose AND
-        # is that mask_record entry. Targets in REPLACEABLE_TARGETS are
+        # and redo_undo()): the (target, worker_mask, info) contributions whose
+        # AND is that mask_record entry; info is the worker's ``info`` when it
+        # was applied. Targets in REPLACEABLE_TARGETS are
         # re-evaluated from live state (draw ROIs, the constraint table, the
         # current beam center), so re-applying one replaces its previous
         # contribution instead of ANDing on top of it — AND can never recover
         # a pixel an earlier, narrower apply already excluded.
-        self.contribution_record = [(), (("mask_blemish", self.blemish),)]
+        default_blemish = {"source": ", ".join(self.blemish_sources) or "none"}
+        self.contribution_record = [
+            (),
+            (("mask_blemish", self.blemish, default_blemish),),
+        ]
 
     def update_qmap(self, qmap_all):
         self.qmap = qmap_all
@@ -355,9 +382,10 @@ class MaskAssemble:
         contributions = self.contribution_record[self.mask_ptr]
         if target in self.REPLACEABLE_TARGETS:
             contributions = tuple(c for c in contributions if c[0] != target)
-        contributions = contributions + ((target, worker_mask),)
+        info = dict(self.workers[target].info)
+        contributions = contributions + ((target, worker_mask, info),)
         mask = np.ones(self.shape, dtype=bool)
-        for _, contribution in contributions:
+        for _, contribution, _ in contributions:
             mask = np.logical_and(mask, contribution)
 
         if not np.array_equal(self.get_mask(), mask):
@@ -368,15 +396,31 @@ class MaskAssemble:
             self.mask_ptr += 1
         return self.get_mask()
 
-    def evaluate(self, target, **kwargs):
+    def evaluate(self, target, info=None, **kwargs):
+        """Evaluate the worker of ``target``. ``info`` (a dict of plain
+        values, optional) adds to what the worker itself records of the
+        evaluation: what its arguments do not tell, such as the settings that
+        a list of outlier pixels was found with."""
         if target == "mask_threshold":
             self.workers[target].evaluate(self.saxs_lin, **kwargs)
         elif target == "mask_parameter":
             self.workers[target].evaluate(qmap=self.qmap, **kwargs)
         else:
             self.workers[target].evaluate(**kwargs)
+        if info:
+            self.workers[target].info = {**self.workers[target].info, **info}
 
         return self.workers[target].describe()
+
+    def describe_steps(self):
+        """How the current mask was made: one dict per contribution, in the
+        order they were applied, with the ``target``, the number of
+        ``masked_pixels`` of that contribution alone, and its settings."""
+        steps = []
+        for target, contribution, info in self.contribution_record[self.mask_ptr]:
+            masked = contribution.size - np.count_nonzero(contribution)
+            steps.append({"target": target, "masked_pixels": int(masked), **info})
+        return steps
 
     def redo_undo(self, action="redo"):
         if action == "undo":

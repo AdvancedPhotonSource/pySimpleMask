@@ -104,6 +104,11 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   `mask_parameter`). Each `.evaluate()` proposes a candidate; `.apply(target)` ANDs it into
   the running mask. Undo/redo/reset = `mask_record` stack + `mask_ptr`. A default blemish
   is auto-loaded by detector shape from `~/Documents/areaDetectorBlemish`.
+  Each worker keeps an `info` dict (plain values) of what its last `evaluate` was asked
+  for; `evaluate(target, info=...)` adds what the arguments do not tell (the model
+  passes the outlier settings, the draw ROIs, the beamstop). `apply` stores it in the
+  `(target, mask, info)` contributions, and `describe_steps()` lists those of the
+  current mask. An apply that changes nothing is not a step.
 - `rasterize.py` — turns ROI geometry (`RoiPolygon` + `circle/ellipse/rectangle/line`
   vertex helpers) into a boolean keep-mask via `skimage` (no Qt). Used by both the GUI
   (geometry extracted from pyqtgraph ROIs) and scripts (`SimpleMaskModel.add_*`).
@@ -208,6 +213,21 @@ ellipse gradient, then restores). Results are written to HDF5 under group `/qmap
 content `hash` and package `version` attribute; large integer arrays are lzf-compressed.
 When changing partition output, keep the dynamic/static pair and the
 `check_consistency(dqmap, sqmap, mask)` invariant intact.
+
+**Provenance** is captured with the partition (`_provenance`, in
+`compute_partition_general`) and written by `save_partition` next to it, outside the
+hash, which stays that of the partition dict: group `/qmap/metadata` (the reader's
+`describe_metadata()`: every geometry value as in the parameter tree, with `unit` and
+`origin` = `file` / `default` / `edited` / `image`) and `/qmap/processing` (json of
+`describe_processing()`: the averaged frames and `MaskAssemble.describe_steps()`).
+`/qmap/beam_center_x/y` remain the *display* center (`get_center`, swing shift
+included); the swing angles and the zero-swing center are only in `/qmap/metadata`.
+Downstream reads `/qmap` by fixed keys and boost_corr copies the whole group to
+`/xpcs/qmap`, so additions there are safe and travel into the result files;
+`XPCSResultReader` reads the geometry back from `/xpcs/qmap/metadata` when present.
+A reader marks defaults in `metadata_defaults` (its `_get_metadata` adds the keys no
+file gave); `metadata_loaded` is the snapshot that tells an edited value. A partition
+that was loaded, not computed, has no provenance and is saved without one.
 
 ## Conventions
 

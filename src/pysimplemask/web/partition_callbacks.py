@@ -151,6 +151,13 @@ def save_partition_cb(n_clicks, save_path):
         model.save_partition(save_path)
     except Exception as exc:
         return f"Save error: {exc}"
+    defaults = model.default_metadata_keys()
+    if defaults:
+        return (
+            f"Partition saved to {save_path}. Computed with default values, "
+            "which no metadata file gave and nobody edited, for: "
+            + ", ".join(defaults)
+        )
     return f"Partition saved to {save_path}"
 
 

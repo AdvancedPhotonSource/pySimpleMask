@@ -1389,6 +1389,48 @@ def test_save_mask_does_not_report_success_when_partition_cancelled(qapp, tmp_pa
     mock_save.assert_not_called()
 
 
+def _saved_with_message(gui, tmp_path, monkeypatch):
+    """Save the q-map through the GUI; returns (file, the dialog that was shown)."""
+    shown = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: shown.append(self))
+    gui.comboBox_output_type.setCurrentText("Nexus-XPCS")
+    save_path = str(tmp_path / "out.hdf")
+    with patch.object(QFileDialog, "getSaveFileName", return_value=(save_path, "")):
+        gui.save_mask()
+    assert len(shown) == 1
+    return save_path, shown[0]
+
+
+def test_saving_a_qmap_of_default_metadata_says_so(qapp, tmp_path, monkeypatch):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))   # no metadata
+    gui.plot()
+    gui.sm.update_parameters({"energy": 9.5})
+    save_path, dialog = _saved_with_message(gui, tmp_path, monkeypatch)
+
+    assert dialog.icon() == QMessageBox.Warning
+    note = dialog.informativeText()
+    assert "default values" in note and "detector_distance" in note
+    assert "energy" not in note         # edited: not a default any more
+    with h5py.File(save_path, "r") as f:
+        grp = f["/qmap/metadata"]
+        assert grp["detector_distance"].attrs["origin"] == "default"
+        assert grp["energy"].attrs["origin"] == "edited"
+
+
+def test_saving_a_qmap_of_edited_metadata_has_nothing_to_add(
+    qapp, tmp_path, monkeypatch
+):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot()
+    edited = {key: value + 1 for key, value in gui.sm.dset.metadata.items()
+              if isinstance(value, float) and not key.startswith("detector_shape")}
+    gui.sm.update_parameters(edited)
+    _, dialog = _saved_with_message(gui, tmp_path, monkeypatch)
+
+    assert dialog.icon() == QMessageBox.Information
+    assert dialog.informativeText() == ""
+
+
 def _apply_parametrization_groups(gui, constraints):
     gui.sm.mask_evaluate("mask_parameter", constraints=constraints)
     gui.mask_apply("mask_parameter")
@@ -1676,6 +1718,20 @@ def test_inclusive_draw_adds_row_to_draw_group_table(draw_gui):
     assert gui.model_draw.rowCount() == 1
     assert gui.model_draw.data(gui.model_draw.index(0, 0), Qt.DisplayRole) == "1"
     assert gui.model_draw.data(gui.model_draw.index(0, 1), Qt.DisplayRole) == "Circle"
+
+
+def test_drawn_rois_go_into_the_record_of_the_mask(draw_gui):
+    gui = draw_gui
+    gui.plot()
+    _select_draw(gui, "Circle", "exclusive")
+    gui.add_drawing()
+    gui.add_drawing()
+    gui.mask_evaluate("mask_draw")
+    gui.mask_apply("mask_draw")
+
+    step = gui.sm.describe_processing()["mask_steps"][-1]
+    assert step["target"] == "mask_draw" and step["masked_pixels"] > 0
+    assert (step["num_rois"], step["exclusive"], step["inclusive"]) == (2, 2, 0)
 
 
 def test_loading_a_new_file_removes_drawn_rois(draw_gui, tmp_path):

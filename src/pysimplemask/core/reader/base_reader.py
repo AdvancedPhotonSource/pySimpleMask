@@ -99,13 +99,24 @@ def _coerce_float(value):
 # GUI's metadata editor.  They remain in self.metadata for qmap computation.
 _HIDDEN_METADATA_KEYS: frozenset = frozenset({"detector_shape_x", "detector_shape_y"})
 
+# What the readers name the metadata file when there is none.
+DEFAULT_METADATA_FNAME = "default_metadata"
+
 
 class FileReader(object):
+    # Class attributes, so that a subclass can name its own as one: set in
+    # __init__ they would hide those of the subclass.
+    ftype = "Base Class"
+    stype = "Transmission"
+
     def __init__(self, fname) -> None:
         self.fname = fname
-        self.ftype = "Base Class"
-        self.stype = "Transmission"
         self.metadata = None
+        # Keys of metadata whose value is a default, because no file gave one
+        # (filled by get_metadata and by the readers' _get_metadata), and
+        # metadata as it was loaded: what differs from it was edited since.
+        self.metadata_defaults = set()
+        self.metadata_loaded = {}
         self.shape = None
         self.qmap = None
         self.qmap_unit = None
@@ -127,6 +138,7 @@ class FileReader(object):
         # update metadata shape with the real values
         self.metadata["detector_shape_x"] = self.shape[1]
         self.metadata["detector_shape_y"] = self.shape[0]
+        self.metadata_loaded = dict(self.metadata)
         len_qmap = 7 if self.stype == "Transmission" else 11
         self.data_display = np.zeros((len(DISPLAY_FIELD) + len_qmap, *self.shape))
         self.scat_log = self.get_scat_with_mask(mask=None, mode="log")
@@ -235,6 +247,7 @@ class FileReader(object):
         return sums, frames
 
     def get_metadata(self, *args, **kwargs):
+        self.metadata_defaults = set()
         try:
             metadata = self._get_metadata(*args, **kwargs)
         except InvalidMetadataError:
@@ -244,9 +257,53 @@ class FileReader(object):
                 "failed to get the real metadata, using default values instead",
                 exc_info=True,
             )
-            return get_fake_metadata()
+            metadata = get_fake_metadata()
+            self.metadata_defaults = set(metadata)
+            return metadata
+        if metadata.get("meta_fname") == DEFAULT_METADATA_FNAME:
+            self.metadata_defaults.update(metadata)
         # convert numerics to float for consistent downstream processing
         return {key: _coerce_float(value) for key, value in metadata.items()}
+
+    def describe_metadata(self):
+        """The geometry as the parameter tree has it, and where it is from.
+
+        Returns a dict with the ``beamline``, the ``scattering_geometry``, the
+        ``metadata_file`` that was read (``"default_metadata"`` if none) and
+        ``values``: for each key its ``value``, ``unit`` and ``origin``, which
+        is ``"file"`` (read from the metadata file), ``"default"`` (no file
+        gave it), ``"edited"`` (changed since the data was loaded: typed in, or
+        a center that was searched for) or ``"image"`` (the shape of the data).
+        """
+        values = {}
+        for key, value in self.metadata.items():
+            if key == "meta_fname":
+                continue
+            if key in _HIDDEN_METADATA_KEYS:
+                origin = "image"
+            elif key not in self.metadata_loaded or self.metadata_loaded[key] != value:
+                origin = "edited"
+            elif key in self.metadata_defaults:
+                origin = "default"
+            else:
+                origin = "file"
+            unit = ""
+            if self.meta_units_fmts and key in self.meta_units_fmts:
+                unit = self.meta_units_fmts[key][1]
+            values[key] = {"value": value, "unit": unit, "origin": origin}
+
+        metadata_file = self.metadata.get("meta_fname")
+        if metadata_file is None:
+            # a reader that names no file: its own, unless all are defaults
+            loaded = set(self.metadata_loaded) - _HIDDEN_METADATA_KEYS
+            all_default = loaded <= self.metadata_defaults
+            metadata_file = DEFAULT_METADATA_FNAME if all_default else self.fname
+        return {
+            "beamline": self.ftype,
+            "scattering_geometry": self.stype,
+            "metadata_file": str(metadata_file),
+            "values": values,
+        }
 
     def find_maximal_intensity_center(
         self, median_size: int = 3, gaussian_sigma: float = 1.0

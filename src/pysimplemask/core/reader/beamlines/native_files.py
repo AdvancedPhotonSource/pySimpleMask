@@ -61,9 +61,13 @@ class NativeFilesReader(FileReader):
             from .aps_8idi import METADATA_KEYMAPS, OPTIONAL_FIELDS, get_nexus_metadata
 
             if has_nexus_fields(metadata_fname, METADATA_KEYMAPS, OPTIONAL_FIELDS):
-                return get_nexus_metadata(metadata_fname)
+                return get_nexus_metadata(
+                    metadata_fname, defaulted=self.metadata_defaults
+                )
             logger.warning(
                 "metadata_fname %s is missing required 8-ID-I NeXus fields; "
                 "using placeholder metadata", metadata_fname,
             )
-        return get_fake_metadata()
+        metadata = get_fake_metadata()
+        self.metadata_defaults = set(metadata)
+        return metadata

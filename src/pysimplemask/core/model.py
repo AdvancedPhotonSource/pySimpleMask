@@ -1,5 +1,6 @@
 # Copyright © UChicago Argonne LLC
 # See LICENSE file for details
+import json
 import logging
 import os
 import time
@@ -41,6 +42,40 @@ from .rasterize import (
 
 logger = logging.getLogger(__name__)
 
+_METADATA_GROUP_NOTE = (
+    "The geometry as in the parameter tree when the partition was computed. "
+    "beam_center_x and beam_center_y are those at zero swing angle; the ones "
+    "next to this group include the shift of the swing angles. The origin of "
+    "a value is file (read from metadata_file), default (no file gave it), "
+    "edited (changed after the data was loaded) or image (the shape of the "
+    "data)."
+)
+_BEAM_CENTER_NOTE = (
+    "where the direct beam meets the detector plane, the shift of the swing "
+    "angles included; metadata/{} is the value at zero swing angle"
+)
+
+
+def _plain(value):
+    """json.dumps ``default``: numpy scalars and arrays as plain values."""
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    raise TypeError(f"cannot write {type(value).__name__} to json")
+
+
+def _region_bounds(region):
+    """[row0, row1, col0, col1] (half-open) of the True pixels of ``region``;
+    None for no region, an empty list for an empty one."""
+    if region is None:
+        return None
+    rows = np.flatnonzero(region.any(axis=1))
+    cols = np.flatnonzero(region.any(axis=0))
+    if rows.size == 0:
+        return []
+    return [int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1]
+
 
 class SimpleMaskModel(object):
     """Qt-free domain model for masking and q-partition generation.
@@ -64,6 +99,12 @@ class SimpleMaskModel(object):
         # (num_blocks, sums, frames) of the last get_block_sums: reading the
         # frames again is as slow as loading them
         self._block_sums = None
+        # (zero_loc, settings) of the last outlier removal: the settings go
+        # with those pixels into the record of how the mask was made
+        self._outlier_info = None
+        # the geometry and the processing that new_partition was computed
+        # with (see save_partition); None for a partition that was loaded
+        self._provenance = None
         # tracks which of mask_parameter/mask_draw most recently produced valid
         # groups, so use_groupindex_for_subpartition can pick "whichever was
         # generated later" when both are currently valid (see get_active_group_source)
@@ -93,7 +134,15 @@ class SimpleMaskModel(object):
             cy, cx = center[0], center[1]
             yy, xx = np.indices(self.shape)
             beamstop = np.hypot(yy - cy, xx - cx) < (beamstop_diameter / 2.0)
-            self.mask_evaluate("mask_beamstop", arr=beamstop)
+            self.mask_evaluate(
+                "mask_beamstop",
+                arr=beamstop,
+                info={
+                    "diameter": float(beamstop_diameter),
+                    "center_row": float(cy),
+                    "center_col": float(cx),
+                },
+            )
             self.mask_apply("mask_beamstop")
             n_masked = int(beamstop.sum())
             logger.info(
@@ -105,6 +154,12 @@ class SimpleMaskModel(object):
         return center
 
     def mask_evaluate(self, target, **kwargs):
+        if target == "mask_outlier" and "info" not in kwargs:
+            # the pixels that compute_saxs1d / compute_adjacent_saxs1d just
+            # returned: record what they were found with
+            last = self._outlier_info
+            if last is not None and kwargs.get("zero_loc") is last[0]:
+                kwargs["info"] = last[1]
         msg = self.mask_kernel.evaluate(target, **kwargs)
         if target in ("mask_parameter", "mask_draw"):
             if self.mask_kernel.workers[target].num_groups:
@@ -216,6 +271,16 @@ class SimpleMaskModel(object):
             return None
         return group_masks(self.dset.shape, self.draw_rois)
 
+    def describe_draw_rois(self):
+        """The current draw ROIs in plain values, for the record of how the
+        mask was made: how many there are of each mode."""
+        modes = [roi.mode for roi in self.draw_rois]
+        return {
+            "num_rois": len(modes),
+            "exclusive": modes.count("exclusive"),
+            "inclusive": modes.count("inclusive"),
+        }
+
     def evaluate_draw(self):
         """Evaluate the 'mask_draw' worker from the current draw ROIs."""
         keep = self.evaluate_draw_mask()
@@ -226,6 +291,7 @@ class SimpleMaskModel(object):
             arr=np.logical_not(keep),
             group_index_map=gmap,
             row_masks=row_masks,
+            info=self.describe_draw_rois(),
         )
 
     # ----------------------------------------------------------------- saving
@@ -266,10 +332,49 @@ class SimpleMaskModel(object):
 
             group_handle.attrs["hash"] = hash_val
             group_handle.attrs["version"] = __version__
+            if self._provenance is not None:
+                self._save_provenance(group_handle)
+
+        defaults = self.default_metadata_keys()
+        if defaults:
+            logger.warning(
+                "%s was computed with default values, which no metadata file "
+                "gave and nobody edited, for: %s",
+                save_fname,
+                ", ".join(defaults),
+            )
+
+    def _save_provenance(self, group_handle):
+        """Write, next to the partition, what it does not tell: the geometry
+        as in the parameter tree (group ``metadata``; one dataset per value,
+        with its ``unit`` and ``origin``) and how the image and the mask were
+        made (``processing``, json). Neither is part of the hash, which stays
+        that of the partition."""
+        described = self._provenance["metadata"]
+        grp = group_handle.create_group("metadata")
+        grp.attrs["description"] = _METADATA_GROUP_NOTE
+        for key in ("beamline", "scattering_geometry", "metadata_file"):
+            grp.attrs[key] = described[key]
+        for key, item in described["values"].items():
+            if item["value"] is None:
+                continue
+            dset = grp.create_dataset(key, data=item["value"])
+            dset.attrs["unit"] = item["unit"]
+            dset.attrs["origin"] = item["origin"]
+        for key in ("beam_center_x", "beam_center_y"):
+            if key in group_handle and key in grp:
+                group_handle[key].attrs["description"] = _BEAM_CENTER_NOTE.format(key)
+
+        group_handle.create_dataset(
+            "processing",
+            data=json.dumps(self._provenance["processing"], indent=2, default=_plain),
+        )
 
     # ------------------------------------------------------------- data / qmap
     def read_data(self, fname=None, beamline="APS_8IDI", **kwargs):
         self._block_sums = None
+        self._outlier_info = None
+        self._provenance = None
         self.dset = get_handler(beamline, fname)
         if self.dset is None:
             logger.error("failed to create a dataset handler for %s", fname)
@@ -391,7 +496,30 @@ class SimpleMaskModel(object):
         logger.info(
             "outlier removal with azimuthal average finished in %f seconds", t1 - t0
         )
+        self._outlier_info = (
+            zero_loc,
+            self._outlier_settings(
+                "q-rings", method, cutoff, num_frames, num_blocks, num_rings=num
+            ),
+        )
         return saxs1d, zero_loc
+
+    def _outlier_settings(
+        self, grouping, method, cutoff, num_frames, num_blocks, **settings
+    ):
+        """What an outlier removal was run with, in plain values."""
+        info = {
+            "grouping": grouping,
+            **settings,
+            "method": method,
+            "cutoff": float(cutoff),
+        }
+        if method == "poisson":
+            info["num_frames"] = int(self._photon_frames(num_frames))
+        elif method == "temporal":
+            # fewer blocks than asked for when there are fewer frames
+            info["num_blocks"] = len(self.get_block_sums(num_blocks)[1])
+        return info
 
     def compute_adjacent_saxs1d(
         self,
@@ -440,6 +568,15 @@ class SimpleMaskModel(object):
         logger.info(
             "adjacent-box outlier removal finished in %f seconds",
             time.perf_counter() - t0,
+        )
+        settings = {"box_size": int(box_size)}
+        if region is not None:
+            settings["region"] = _region_bounds(region)
+        self._outlier_info = (
+            zero_loc,
+            self._outlier_settings(
+                "boxes", method, cutoff, num_frames, num_blocks, **settings
+            ),
         )
         return saxs1d, zero_loc
 
@@ -651,7 +788,34 @@ class SimpleMaskModel(object):
         partition.update(static_map)
 
         self.new_partition = partition
+        self._provenance = {
+            "metadata": self.dset.describe_metadata(),
+            "processing": self.describe_processing(),
+        }
         return partition
+
+    def describe_processing(self):
+        """How the image and the mask were made, in plain values: the
+        ``frames`` that the image is the mean of (None when the reader cannot
+        tell) and the ``mask_steps`` that the current mask is made of, see
+        ``MaskAssemble.describe_steps``."""
+        frames = None
+        if self.dset.frame_range is not None:
+            begin_idx, num_frames = self.dset.frame_range
+            frames = {"begin_idx": int(begin_idx), "num_frames": int(num_frames)}
+            total = getattr(self.dset.loader, "num_frames_total", 0)
+            if total:
+                frames["num_frames_in_file"] = int(total)
+        return {"frames": frames, "mask_steps": self.mask_kernel.describe_steps()}
+
+    def default_metadata_keys(self):
+        """Geometry values of the computed partition that are defaults: no
+        metadata file gave them and they were not edited. A q-map made of
+        them is only as good as the defaults are."""
+        if self._provenance is None:
+            return []
+        values = self._provenance["metadata"]["values"]
+        return [key for key, item in values.items() if item["origin"] == "default"]
 
     def update_parameters(self, new_metadata=None):
         self.dset.update_metadata(new_metadata)

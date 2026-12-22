@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import shutil
 from typing import Dict, Union
 
@@ -457,6 +458,22 @@ def combine_qmap_files(qmap_files, output_file):
             )
             del fo["/qmap/mask"]
             fo["/qmap/mask"] = combined_mask
+
+            # The copy tells how the mask of the first file was made, which is
+            # not how this one was: keep the account of every input instead.
+            combined_from = []
+            for fname, hf in zip(qmap_files, handles):
+                processing = None
+                if "/qmap/processing" in hf:
+                    processing = json.loads(hf["/qmap/processing"][()])
+                combined_from.append(
+                    {"file": os.path.realpath(fname), "processing": processing}
+                )
+            if "/qmap/processing" in fo:
+                del fo["/qmap/processing"]
+            fo["/qmap/processing"] = json.dumps(
+                {"combined_from": combined_from}, indent=2
+            )
 
             for prefix in ["static", "dynamic"]:
                 logger.info("--- Processing '%s' partition ---", prefix)

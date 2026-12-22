@@ -45,8 +45,12 @@ METADATA_KEYMAPS = {
 OPTIONAL_FIELDS = ["swing_angle_horizontal", "swing_angle_vertical"]
 
 
-def get_nexus_metadata(fname, metadata_fname=None):
-    """Read 8-ID-I NeXus metadata and derive the beam center."""
+def get_nexus_metadata(fname, metadata_fname=None, defaulted=None):
+    """Read 8-ID-I NeXus metadata and derive the beam center.
+
+    ``defaulted`` (a set, optional) receives the keys that the file does not
+    have and that got a default value.
+    """
     meta, _meta_fname = read_nexus_metadata(
         fname, METADATA_KEYMAPS, OPTIONAL_FIELDS, metadata_fname=metadata_fname,
     )
@@ -55,6 +59,8 @@ def get_nexus_metadata(fname, metadata_fname=None):
         if meta.get(key) is None:
             logger.warning("%s not found in metadata, set to 0.0 degree", key)
             meta[key] = 0.0
+            if defaulted is not None:
+                defaulted.add(key)
 
     # Beam center = recorded center + detector translation in pixels.
     meta["beam_center_x"] = (
@@ -80,10 +86,15 @@ def get_nexus_metadata(fname, metadata_fname=None):
     return meta
 
 
-def get_metadata(fname, metadata_fname=None):
-    """Return 8-ID-I metadata, falling back to defaults on any failure."""
+def get_metadata(fname, metadata_fname=None, defaulted=None):
+    """Return 8-ID-I metadata, falling back to defaults on any failure.
+
+    ``defaulted``: see ``get_nexus_metadata``.
+    """
     try:
-        return get_nexus_metadata(fname, metadata_fname=metadata_fname)
+        return get_nexus_metadata(
+            fname, metadata_fname=metadata_fname, defaulted=defaulted
+        )
     except Exception:
         logger.info(
             "Failed to read metadata from %s; using defaults.", fname, exc_info=True
@@ -106,4 +117,6 @@ class APS8IDIReader(FileReader):
         return self.loader.get_scattering(**kwargs)
 
     def _get_metadata(self, metadata_fname=None):
-        return get_metadata(self.fname, metadata_fname=metadata_fname)
+        return get_metadata(
+            self.fname, metadata_fname=metadata_fname, defaulted=self.metadata_defaults
+        )

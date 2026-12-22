@@ -985,7 +985,11 @@ class SimpleMaskGUI(QMainWindow, Ui):
             self.sm.set_draw_rois(rois)
             keep = self.sm.evaluate_draw_mask()
             group_index_map = self.sm.evaluate_draw_group_index_map()
-            kwargs = {"arr": np.logical_not(keep), "group_index_map": group_index_map}
+            kwargs = {
+                "arr": np.logical_not(keep),
+                "group_index_map": group_index_map,
+                "info": self.sm.describe_draw_rois(),
+            }
         elif target == "mask_threshold":
             kwargs = {
                 "low": self.binary_threshold_low.value(),
@@ -2047,6 +2051,15 @@ class SimpleMaskGUI(QMainWindow, Ui):
                 success_dialog.setText(
                     f"Successfully saved mask/qmap to file: {save_fname}"
                 )
+                defaults = self.sm.default_metadata_keys()
+                if defaults:
+                    success_dialog.setIcon(QMessageBox.Warning)
+                    success_dialog.setInformativeText(
+                        "The q-map was computed with default values, which no "
+                        "metadata file gave and nobody edited, for: "
+                        + ", ".join(defaults)
+                        + ". The file marks them as defaults."
+                    )
             else:
                 success_dialog.setText(f"Successfully saved mask to file: {save_fname}")
             success_dialog.setDetailedText(save_fname)

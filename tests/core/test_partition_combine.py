@@ -1,5 +1,7 @@
 # Copyright © UChicago Argonne LLC
 # See LICENSE file for details
+import json
+
 import h5py
 import numpy as np
 import pytest
@@ -98,6 +100,37 @@ def test_combine_two_files_unions_mask_and_reindexes_roi_map(tmp_path):
             np.testing.assert_array_equal(f[f"/qmap/{prefix}_num_pts"][()], [2, 1])
             np.testing.assert_array_equal(f[f"/qmap/{prefix}_v_list_dim0"][()], [0.1, 0.2])
             np.testing.assert_array_equal(f[f"/qmap/{prefix}_roi_map"][()], [1, 2, 0])
+
+
+def test_combine_keeps_the_processing_record_of_every_input(tmp_path):
+    # the output starts as a copy of the first file, whose record tells how
+    # its own mask was made, not the combined one
+    a = _write_qmap_file(
+        tmp_path / "a.h5",
+        mask=[True, False, False],
+        dynamic=_single_bin_pack([1, 0, 0], 0.1),
+        static=_single_bin_pack([1, 0, 0], 0.1),
+    )
+    b = _write_qmap_file(
+        tmp_path / "b.h5",
+        mask=[False, True, False],
+        dynamic=_single_bin_pack([0, 1, 0], 0.2),
+        static=_single_bin_pack([0, 1, 0], 0.2),
+    )
+    record_a = {"frames": None, "mask_steps": [{"target": "mask_list"}]}
+    with h5py.File(a, "r+") as f:
+        f["/qmap/processing"] = json.dumps(record_a)
+    out = tmp_path / "out.h5"
+    combine_qmap_files([a, b], str(out))
+
+    with h5py.File(out, "r") as f:
+        record = json.loads(f["/qmap/processing"][()])
+    assert record == {
+        "combined_from": [
+            {"file": a, "processing": record_a},
+            {"file": b, "processing": None},     # a file of before the record
+        ]
+    }
 
 
 def test_combine_three_files_sums_dim0_and_concatenates_in_order(tmp_path):

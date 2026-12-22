@@ -40,6 +40,22 @@ def _evaluate(method):
     return status, sorted(zip(*zero_loc.tolist()))
 
 
+def test_saving_a_partition_of_default_metadata_says_so(tmp_path):
+    from pysimplemask.web import partition_callbacks
+
+    _load(tmp_path, _frames())          # no metadata: the reader's defaults
+    model.update_parameters({"energy": 9.5})
+    model.compute_partition(mode="q-phi", dq_num=3, sq_num=6, dp_num=1, sp_num=1)
+    out = str(tmp_path / "qmap.h5")
+    status = partition_callbacks.save_partition_cb(1, out)
+
+    assert status.startswith(f"Partition saved to {out}")
+    assert "default values" in status and "detector_distance" in status
+    assert "energy" not in status
+    with h5py.File(out, "r") as f:
+        assert f["/qmap/metadata/energy"].attrs["origin"] == "edited"
+
+
 def _find(component, component_id):
     if getattr(component, "id", None) == component_id:
         return component

@@ -70,6 +70,22 @@ and a **headless Python API** that can drive the full pipeline from scripts.
   partition workflow; launch with `pysimplemask web`.
 - **Output** — TIFF mask, Nexus-compatible HDF5 partition (hash + version stamped),
   one-page PDF/PNG summary report (`pysimplemask report`), `pysimplemask-combine-qmaps` CLI to merge two partition files.
+  The partition file also tells how it was made:
+  - `/qmap/metadata` — the geometry exactly as in the parameter tree (energy,
+    distance, **swing angles**, the beam center at zero swing, …), one dataset per
+    value with its `unit` and its `origin`: `file` (read from the metadata file named
+    in the group's `metadata_file` attribute), `default` (no file gave it), `edited`
+    (changed after loading: typed in, or a center that was searched for) or `image`.
+    `/qmap/beam_center_x/y` are unchanged: where the direct beam meets the detector
+    plane, the shift of the swing angles included.
+  - `/qmap/processing` — JSON text: the frames that were averaged and the steps the
+    mask is made of, each with its settings (threshold limits, mask file, outlier
+    method / cutoff / rings or boxes, constraints, …) and the pixels it masks.
+
+  Saving a q-map whose geometry still has unedited defaults warns about it (log,
+  GUI dialog, web status). Both additions are ignored by existing readers and are
+  not part of the hash; boost_corr copies them into its result files with the rest
+  of `/qmap`, and loading such a result file restores the swing angles.
 - **Blemish builder** — `pysimplemask blemish` searches several scans for outlier
   pixels and keeps those that recur, which are the detector's and not a sample's.
 
@@ -109,7 +125,7 @@ pysimplemask --path /path/to/scan.h5 # load that dataset at launch (any other fi
 3. **Compute partition** — go to the Partition panel, choose a mode and bin counts,
    click **Compute Partition**.
 4. **Save** — export as *Mask-Only* (TIFF) or *Nexus-XPCS* (HDF5, includes mask,
-   partition maps, and instrument metadata).
+   partition maps, instrument metadata, and a record of how the mask was made).
 
 GUI state (splitter positions, beamline selection) is persisted in
 `~/.pysimplemask/config.json`.
