@@ -204,6 +204,9 @@ def _tab_outlier() -> list:
             options=[
                 {"label": "MAD",        "value": "mad"},
                 {"label": "Percentile", "value": "percentile"},
+                {"label": "Poisson (photon statistics)", "value": "poisson"},
+                {"label": "Temporal dispersion (reads the frames again)",
+                 "value": "temporal"},
             ],
             value="percentile",
             clearable=False,

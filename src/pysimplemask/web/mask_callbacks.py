@@ -419,16 +419,26 @@ def outlier_evaluate(n_clicks, target, method, cutoff, param,
     cutoff = float(cutoff) if cutoff is not None else 3.0
     param_int = int(param) if param is not None else 180
     method = method or "percentile"
-    if target == "rings":
-        _, zero_loc = model.compute_saxs1d(
-            method=method, cutoff=cutoff, num=param_int
-        )
-    else:
-        _, zero_loc = model.compute_adjacent_saxs1d(
-            method=method, cutoff=cutoff, box_size=param_int
-        )
+    unavailable = None
+    try:
+        if target == "rings":
+            _, zero_loc = model.compute_saxs1d(
+                method=method, cutoff=cutoff, num=param_int
+            )
+        else:
+            _, zero_loc = model.compute_adjacent_saxs1d(
+                method=method, cutoff=cutoff, box_size=param_int
+            )
+    except ValueError as exc:
+        if method not in ("poisson", "temporal"):
+            raise
+        # A file without frames to count photons in, or to read in blocks.
+        # Evaluate to nothing, so that Apply does not apply an earlier preview.
+        unavailable = f"Not available for this file: {exc}"
+        zero_loc = np.zeros((2, 0), dtype=int)
     msg = model.mask_evaluate("mask_outlier", zero_loc=zero_loc)
-    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, f"Outlier preview: {msg}"
+    status = unavailable or f"Outlier preview: {msg}"
+    return _fig(_PREVIEW, colormap, log_scale_list), _PREVIEW, status
 
 
 @callback(

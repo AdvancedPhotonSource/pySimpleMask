@@ -760,6 +760,8 @@ class Ui_SimpleMask(object):
         self.comboBox_outlier_method = QComboBox(self.tab_5)
         self.comboBox_outlier_method.addItem("")
         self.comboBox_outlier_method.addItem("")
+        self.comboBox_outlier_method.addItem("")
+        self.comboBox_outlier_method.addItem("")
         self.comboBox_outlier_method.setObjectName(u"comboBox_outlier_method")
 
         self.gridLayout_13.addWidget(self.comboBox_outlier_method, 1, 1, 2, 2)
@@ -779,6 +781,25 @@ class Ui_SimpleMask(object):
         self.label_outlier_roi_hint.setObjectName(u"label_outlier_roi_hint")
 
         self.gridLayout_13.addWidget(self.label_outlier_roi_hint, 3, 3, 1, 2)
+
+        self.label_outlier_num_blocks = QLabel(self.tab_5)
+        self.label_outlier_num_blocks.setObjectName(u"label_outlier_num_blocks")
+
+        self.gridLayout_13.addWidget(self.label_outlier_num_blocks, 4, 0, 1, 1)
+
+        self.outlier_num_blocks = QSpinBox(self.tab_5)
+        self.outlier_num_blocks.setObjectName(u"outlier_num_blocks")
+        self.outlier_num_blocks.setEnabled(False)
+        self.outlier_num_blocks.setMinimum(2)
+        self.outlier_num_blocks.setMaximum(128)
+        self.outlier_num_blocks.setValue(16)
+
+        self.gridLayout_13.addWidget(self.outlier_num_blocks, 4, 1, 1, 2)
+
+        self.label_outlier_num_blocks_hint = QLabel(self.tab_5)
+        self.label_outlier_num_blocks_hint.setObjectName(u"label_outlier_num_blocks_hint")
+
+        self.gridLayout_13.addWidget(self.label_outlier_num_blocks_hint, 4, 3, 1, 2)
 
 
         self.gridLayout_14.addLayout(self.gridLayout_13, 0, 0, 1, 1)
@@ -1643,10 +1664,14 @@ class Ui_SimpleMask(object):
 
         self.comboBox_outlier_method.setItemText(0, QCoreApplication.translate("SimpleMask", u"median_absolute_deviation", None))
         self.comboBox_outlier_method.setItemText(1, QCoreApplication.translate("SimpleMask", u"percentile", None))
+        self.comboBox_outlier_method.setItemText(2, QCoreApplication.translate("SimpleMask", u"poisson", None))
+        self.comboBox_outlier_method.setItemText(3, QCoreApplication.translate("SimpleMask", u"temporal_dispersion", None))
 
         self.label_outlier_roi.setText(QCoreApplication.translate("SimpleMask", u"Region", None))
         self.btn_outlier_roi.setText(QCoreApplication.translate("SimpleMask", u"Draw ROI", None))
         self.label_outlier_roi_hint.setText(QCoreApplication.translate("SimpleMask", u"(AdjacentPixels only)", None))
+        self.label_outlier_num_blocks.setText(QCoreApplication.translate("SimpleMask", u"Time blocks", None))
+        self.label_outlier_num_blocks_hint.setText(QCoreApplication.translate("SimpleMask", u"(temporal_dispersion only)", None))
         self.MaskWidget.setTabText(self.MaskWidget.indexOf(self.tab_5), QCoreApplication.translate("SimpleMask", u"Outlier", None))
         self.label_2.setText(QCoreApplication.translate("SimpleMask", u"Logic:", None))
         self.btn_mask_param_delete.setText(QCoreApplication.translate("SimpleMask", u"Delete", None))

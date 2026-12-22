@@ -26,6 +26,9 @@ class ScatteringDataset(abc.ABC):
         # Number of frames that get_frames_mean can read. Loaders that support
         # it set this during construction; it stays 0 for the others.
         self.num_browsable_frames = 0
+        # Number of frames that get_scattering can average (1 for a single
+        # image). Subclasses set it; 0 means that the loader cannot tell.
+        self.num_frames_total = 0
 
     @property
     def file_size_mb(self):

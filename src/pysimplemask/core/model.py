@@ -14,7 +14,11 @@ from .ellipse_util import compute_ellipse_gradient, find_ellipse_parameters
 from .file_handler import get_handler
 from .find_center import find_center
 from .mask import MaskAssemble
-from .outlier_removal import outlier_removal_adjacent_boxes, outlier_removal_with_saxs
+from .outlier_removal import (
+    box_label_map,
+    outlier_removal_adjacent_boxes,
+    outlier_removal_with_saxs,
+)
 from .partition import (
     check_consistency,
     combine_partitions,
@@ -23,6 +27,7 @@ from .partition import (
     hash_numpy_dict,
     optimize_integer_array,
 )
+from .temporal_outlier import temporal_dispersion_outliers
 from .rasterize import (
     RoiPolygon,
     circle_vertices,
@@ -56,6 +61,9 @@ class SimpleMaskModel(object):
         self.draw_rois = []
         self.bad_pixel_set = set()
         self._partition_kwargs = None
+        # (num_blocks, sums, frames) of the last get_block_sums: reading the
+        # frames again is as slow as loading them
+        self._block_sums = None
         # tracks which of mask_parameter/mask_draw most recently produced valid
         # groups, so use_groupindex_for_subpartition can pick "whichever was
         # generated later" when both are currently valid (see get_active_group_source)
@@ -261,6 +269,7 @@ class SimpleMaskModel(object):
 
     # ------------------------------------------------------------- data / qmap
     def read_data(self, fname=None, beamline="APS_8IDI", **kwargs):
+        self._block_sums = None
         self.dset = get_handler(beamline, fname)
         if self.dset is None:
             logger.error("failed to create a dataset handler for %s", fname)
@@ -291,15 +300,93 @@ class SimpleMaskModel(object):
 
         return True
 
-    def compute_saxs1d(self, method="percentile", cutoff=3.0, num=180):
+    def averaged_frames(self):
+        """Number of frames that ``dset.scat`` is the mean of, which turns it
+        into photon counts; None when the reader cannot tell."""
+        if self.dset is None or self.dset.frame_range is None:
+            return None
+        return self.dset.frame_range[1]
+
+    def _photon_frames(self, num_frames):
+        if num_frames is None:
+            num_frames = self.averaged_frames()
+        if num_frames is None:
+            raise ValueError(
+                f"{self.dset.fname} does not tell how many frames its image is "
+                "the mean of; pass num_frames to use photon statistics"
+            )
+        return num_frames
+
+    def get_block_sums(self, num_blocks=16):
+        """``dset.get_block_sums``, kept for the next call with the same
+        ``num_blocks``: it reads all the averaged frames again."""
+        if self._block_sums is None or self._block_sums[0] != num_blocks:
+            t0 = time.perf_counter()
+            sums, frames = self.dset.get_block_sums(num_blocks)
+            logger.info(
+                "read %d blocks of frames in %.1f seconds",
+                len(frames),
+                time.perf_counter() - t0,
+            )
+            self._block_sums = (num_blocks, sums, frames)
+        return self._block_sums[1:]
+
+    def compute_temporal_outliers(
+        self, labels=None, cutoff=5.0, num_blocks=16, min_block_counts=10.0
+    ):
+        """Flag the unmasked pixels whose counts vary in time unlike those of
+        the pixels that share their label (q-rings, boxes; one group if None).
+        See ``temporal_dispersion_outliers``; the frames are read again, in
+        ``num_blocks`` blocks."""
+        sums, frames = self.get_block_sums(num_blocks)
+        return temporal_dispersion_outliers(
+            sums,
+            frames,
+            labels=labels,
+            mask=self.mask,
+            cutoff=cutoff,
+            min_block_counts=min_block_counts,
+        )
+
+    @staticmethod
+    def _dispersion_curve(xlist, result):
+        """The (5, k) curve of the outlier plot, for a temporal result: the
+        dispersion of each group in place of its intensity."""
+        ref, thr, vmax = result.group_stats
+        return np.array([xlist, ref, thr, vmax, ref], dtype=np.float64)
+
+    def compute_saxs1d(
+        self, method="percentile", cutoff=3.0, num=180, num_frames=None, num_blocks=16
+    ):
+        """Outlier removal within ``num`` q-rings.
+
+        ``method`` is ``"percentile"`` or ``"mad"`` (spread of the ring's
+        intensities), ``"poisson"`` (photon statistics of the ring, which
+        needs ``num_frames``, the frames that the image is the mean of: the
+        loaded range by default) or ``"temporal"`` (the way each pixel's
+        counts vary over ``num_blocks`` blocks of frames, see
+        ``compute_temporal_outliers``).
+
+        Returns ``(saxs1d, zero_loc)``: the (5, k) curve of
+        ``outlier_removal_with_saxs`` (for ``"temporal"``, of the index of
+        dispersion instead of the intensity) and the (2, M) outlier pixels.
+        """
         t0 = time.perf_counter()
         saxs_pack = generate_partition(
             "q", self.mask, self.qmap["q"], num, style="linear"
         )
         qlist, partition = saxs_pack["v_list"], saxs_pack["partition"]
-        saxs1d, zero_loc = outlier_removal_with_saxs(
-            qlist, partition, self.dset.scat, method=method, cutoff=cutoff
-        )
+        if method == "temporal":
+            result = self.compute_temporal_outliers(partition, cutoff, num_blocks)
+            saxs1d = self._dispersion_curve(qlist[result.group_labels - 1], result)
+            zero_loc = result.bad_pixels
+        else:
+            kwargs = {}
+            if method == "poisson":
+                kwargs["num_frames"] = self._photon_frames(num_frames)
+            saxs1d, zero_loc = outlier_removal_with_saxs(
+                qlist, partition, self.dset.scat, method=method, cutoff=cutoff, **kwargs
+            )
         t1 = time.perf_counter()
         logger.info(
             "outlier removal with azimuthal average finished in %f seconds", t1 - t0
@@ -307,23 +394,49 @@ class SimpleMaskModel(object):
         return saxs1d, zero_loc
 
     def compute_adjacent_saxs1d(
-        self, method="percentile", cutoff=3.0, box_size=32, region=None
+        self,
+        method="percentile",
+        cutoff=3.0,
+        box_size=32,
+        region=None,
+        num_frames=None,
+        num_blocks=16,
     ):
         """Outlier removal by adjacent square boxes instead of q-rings.
 
         ``region`` (bool array of the image shape, optional) restricts the
         removal to those pixels, e.g. the rectangle ROI drawn in the GUI's
-        Outlier tab; see ``outlier_removal_adjacent_boxes``.
+        Outlier tab; see ``outlier_removal_adjacent_boxes``. ``method``,
+        ``num_frames`` and ``num_blocks`` are those of ``compute_saxs1d``.
         """
         t0 = time.perf_counter()
-        saxs1d, zero_loc = outlier_removal_adjacent_boxes(
-            self.dset.scat,
-            self.mask,
-            box_size=box_size,
-            method=method,
-            cutoff=cutoff,
-            region=region,
-        )
+        if method == "temporal":
+            labels = box_label_map(self.shape, box_size, region)
+            result = self.compute_temporal_outliers(labels, cutoff, num_blocks)
+            # brightest box first, as outlier_removal_adjacent_boxes plots them
+            valid = (labels > 0) & self.mask
+            total = np.bincount(labels[valid], weights=self.dset.scat[valid])
+            count = np.bincount(labels[valid])
+            mean = total[result.group_labels] / count[result.group_labels]
+            order = np.argsort(-mean, kind="stable")
+            saxs1d = self._dispersion_curve(
+                np.arange(order.size, dtype=np.float64),
+                result._replace(group_stats=result.group_stats[:, order]),
+            )
+            zero_loc = result.bad_pixels
+        else:
+            kwargs = {}
+            if method == "poisson":
+                kwargs["num_frames"] = self._photon_frames(num_frames)
+            saxs1d, zero_loc = outlier_removal_adjacent_boxes(
+                self.dset.scat,
+                self.mask,
+                box_size=box_size,
+                method=method,
+                cutoff=cutoff,
+                region=region,
+                **kwargs,
+            )
         logger.info(
             "adjacent-box outlier removal finished in %f seconds",
             time.perf_counter() - t0,

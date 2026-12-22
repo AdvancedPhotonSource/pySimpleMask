@@ -35,13 +35,19 @@ class NativeFilesReader(FileReader):
         A 3-D array ``(frames, H, W)`` is averaged over the frame axis.
         """
         data = tifffile.imread(self.fname).astype(np.float32)
+        self._num_frames = 1
         if data.ndim == 3:
+            self._num_frames = data.shape[0]
             data = data.mean(axis=0)
         if data.ndim != 2:
             raise ValueError(
                 f"Expected a 2-D or 3-D TIFF array, got shape {data.shape}"
             )
         return data
+
+    def _averaged_frame_range(self, **_kwargs):
+        # get_scattering averages the whole stack, whatever range is asked for
+        return 0, self._num_frames
 
     def _get_metadata(self, metadata_fname: str | None = None) -> dict:
         """Return placeholder metadata, or real metadata from an override file.

@@ -188,6 +188,7 @@ class Rigaku3MDataset(ScatteringDataset):
         self.modules = self._load_modules()
         # every module is given the frame count of the longest module file
         self.num_browsable_frames = self.modules[0].num_browsable_frames
+        self.num_frames_total = self.modules[0].num_frames_total
 
         rows = MODULE_SHAPE[0] * layout[0] + gap[0] * (layout[0] - 1)
         cols = MODULE_SHAPE[1] * layout[1] + gap[1] * (layout[1] - 1)

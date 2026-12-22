@@ -565,6 +565,164 @@ def test_outlier_roi_removed_when_target_switches_to_rings(qapp, tmp_path):
     assert not gui.btn_outlier_roi.isEnabled()
 
 
+def _photon_frames(flicker=(12, 20), hot=(4, 4), dead=(16, 24)):
+    """Poisson frames with one pixel of each kind that the photon-statistics
+    methods tell apart: steadily hot, dead, and flickering at the mean rate."""
+    rng = np.random.default_rng(0)
+    frames = rng.poisson(20.0, (32, 24, 32)).astype(np.uint16)
+    frames[:, hot[0], hot[1]] = rng.poisson(400.0, 32)
+    frames[:, dead[0], dead[1]] = 0
+    frames[:, flicker[0], flicker[1]] = 0
+    frames[::8, flicker[0], flicker[1]] = 160
+    return frames
+
+
+def _evaluated_outliers(gui):
+    zero_loc = gui.sm.mask_kernel.workers["mask_outlier"].zero_loc
+    return sorted(zip(zero_loc[0].tolist(), zero_loc[1].tolist()))
+
+
+def test_outlier_methods_offer_the_photon_statistics_ones(qapp):
+    gui = SimpleMaskGUI()
+    combo = gui.comboBox_outlier_method
+    methods = [combo.itemText(i) for i in range(combo.count())]
+    assert methods == [
+        "median_absolute_deviation", "percentile", "poisson", "temporal_dispersion"
+    ]
+    # each of them is known to the model, and described in the status bar
+    assert set(methods) == set(gui._OUTLIER_METHODS)
+    for target in ("CircularRings", "AdjacentPixels"):
+        for method in methods:
+            assert (target, method) in gui._OUTLIER_INFO
+
+
+def test_significance_methods_default_to_a_cutoff_of_5(qapp):
+    gui = SimpleMaskGUI()
+    gui.comboBox_outlier_method.setCurrentText("percentile")
+    gui.outlier_cutoff.setValue(3.0)
+    gui.comboBox_outlier_method.setCurrentText("poisson")
+    assert gui.outlier_cutoff.value() == 5.0
+    # the spread-based methods keep whatever the cutoff is
+    gui.outlier_cutoff.setValue(7.0)
+    gui.comboBox_outlier_method.setCurrentText("median_absolute_deviation")
+    assert gui.outlier_cutoff.value() == 7.0
+    gui.comboBox_outlier_method.setCurrentText("temporal_dispersion")
+    assert gui.outlier_cutoff.value() == 5.0
+
+
+@pytest.mark.parametrize("target, num", [("CircularRings", 6), ("AdjacentPixels", 8)])
+def test_poisson_outliers_are_the_hot_and_the_dead_pixel(qapp, tmp_path, target, num):
+    gui = _load_gui(tmp_path, _photon_frames())
+    gui.plot()
+    gui.sm.update_parameters({"beam_center_x": 16.0, "beam_center_y": 12.0})
+    gui.comboBox_outlier_target.setCurrentText(target)
+    gui.comboBox_outlier_method.setCurrentText("poisson")
+    gui.outlier_num_roi.setValue(num)
+    gui.mask_evaluate("mask_outlier")
+    assert _evaluated_outliers(gui) == [(4, 4), (16, 24)]
+    assert gui.plot_index.currentIndex() == _plot_index("preview")
+
+
+@pytest.mark.parametrize("target, num", [("CircularRings", 6), ("AdjacentPixels", 8)])
+def test_temporal_outliers_are_the_flickering_pixel(qapp, tmp_path, target, num):
+    gui = _load_gui(tmp_path, _photon_frames())
+    gui.plot()
+    gui.sm.update_parameters({"beam_center_x": 16.0, "beam_center_y": 12.0})
+    gui.comboBox_outlier_target.setCurrentText(target)
+    gui.comboBox_outlier_method.setCurrentText("temporal_dispersion")
+    gui.outlier_num_roi.setValue(num)
+    gui.mask_evaluate("mask_outlier")
+    assert _evaluated_outliers(gui) == [(12, 20)]
+    left = gui.mask_outlier_hdl.getPlotItem().getAxis("left")
+    assert left.labelText == "Index of dispersion"
+
+    # Apply evaluates again, on the blocks that the first Evaluate read
+    with patch.object(
+        gui.sm.dset, "get_block_sums", wraps=gui.sm.dset.get_block_sums
+    ) as spy:
+        gui.mask_apply("mask_outlier")
+    spy.assert_not_called()
+    assert not gui.sm.mask[12, 20] and gui.sm.mask.sum() == 24 * 32 - 1
+
+
+def test_time_blocks_spin_box_is_live_for_the_temporal_method_only(qapp):
+    gui = SimpleMaskGUI()
+    spin = gui.outlier_num_blocks
+    assert (spin.value(), spin.minimum(), spin.maximum()) == (16, 2, 128)
+    for method in ("median_absolute_deviation", "percentile", "poisson"):
+        gui.comboBox_outlier_method.setCurrentText(method)
+        assert not spin.isEnabled()
+    gui.comboBox_outlier_method.setCurrentText("temporal_dispersion")
+    assert spin.isEnabled()
+    gui.comboBox_outlier_method.setCurrentText("percentile")
+    assert not spin.isEnabled()
+
+
+@pytest.mark.parametrize("target", ["CircularRings", "AdjacentPixels"])
+def test_time_blocks_spin_box_sets_the_blocks_that_are_read(qapp, tmp_path, target):
+    gui = _load_gui(tmp_path, _photon_frames())    # 32 frames
+    gui.plot()
+    gui.sm.update_parameters({"beam_center_x": 16.0, "beam_center_y": 12.0})
+    gui.comboBox_outlier_target.setCurrentText(target)
+    gui.comboBox_outlier_method.setCurrentText("temporal_dispersion")
+    gui.outlier_num_roi.setValue(8)
+    gui.outlier_num_blocks.setValue(4)
+    with patch.object(
+        gui.sm.dset, "get_block_sums", wraps=gui.sm.dset.get_block_sums
+    ) as spy:
+        gui.mask_evaluate("mask_outlier")
+        spy.assert_called_once_with(4)
+        # another number of blocks reads the frames again
+        gui.outlier_num_blocks.setValue(8)
+        gui.mask_evaluate("mask_outlier")
+        assert spy.call_args_list[-1].args == (8,)
+    sums, frames = gui.sm.get_block_sums(8)
+    assert sums.shape[0] == 8 and frames.tolist() == [4] * 8
+    assert gui.statusbar.currentMessage().endswith("; 8 time blocks of 4 frames")
+    # the flicker fires every 8th frame: 4-frame blocks tell it from its ring
+    assert _evaluated_outliers(gui) == [(12, 20)]
+
+
+def test_time_blocks_are_no_more_than_the_loaded_frames(qapp, tmp_path):
+    gui = _load_gui(tmp_path, _photon_frames())    # 32 frames
+    gui.plot()
+    gui.comboBox_outlier_target.setCurrentText("AdjacentPixels")
+    gui.comboBox_outlier_method.setCurrentText("temporal_dispersion")
+    gui.outlier_num_roi.setValue(8)
+    gui.outlier_num_blocks.setValue(100)
+    gui.mask_evaluate("mask_outlier")
+    assert gui.statusbar.currentMessage().endswith("; 32 time blocks of 1 frame")
+    # blocks of unequal length
+    gui.outlier_num_blocks.setValue(5)
+    gui.mask_evaluate("mask_outlier")
+    assert gui.statusbar.currentMessage().endswith("; 5 time blocks of 6-7 frames")
+    # the other methods read no blocks and say nothing of them
+    gui.comboBox_outlier_method.setCurrentText("poisson")
+    gui.mask_evaluate("mask_outlier")
+    assert "time blocks" not in gui.statusbar.currentMessage()
+
+
+def test_temporal_method_on_a_single_image_evaluates_to_nothing(qapp, tmp_path):
+    """A file without frames cannot run the temporal test. Apply must then not
+    apply what an earlier Evaluate, with another method, had found."""
+    image = _hot_pixel_frames()[0]
+    gui = _load_gui(tmp_path, image)
+    gui.plot()
+    gui.comboBox_outlier_target.setCurrentText("AdjacentPixels")
+    gui.comboBox_outlier_method.setCurrentText("percentile")
+    gui.outlier_num_roi.setValue(8)
+    gui.outlier_cutoff.setValue(3.0)
+    gui.mask_evaluate("mask_outlier")
+    assert _evaluated_outliers(gui) == [(4, 4), (16, 24)]
+
+    gui.comboBox_outlier_method.setCurrentText("temporal_dispersion")
+    gui.mask_evaluate("mask_outlier")
+    assert _evaluated_outliers(gui) == []
+    assert "Not available for this file" in gui.statusbar.currentMessage()
+    gui.mask_apply("mask_outlier")
+    assert gui.sm.mask.all()
+
+
 def test_outlier_roi_is_not_a_draw_roi(qapp, tmp_path):
     """The Outlier rectangle must not leak into the Draw tab's mask."""
     from pysimplemask.gui.model.roi_extract import extract_roi_geometry

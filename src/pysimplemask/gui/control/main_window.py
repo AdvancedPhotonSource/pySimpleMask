@@ -321,7 +321,11 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.comboBox_outlier_method.currentIndexChanged.connect(
             self._update_outlier_info
         )
+        self.comboBox_outlier_method.currentTextChanged.connect(
+            self._on_outlier_method_changed
+        )
         self._on_outlier_target_changed()  # sync label/default for the initial selection
+        self._sync_outlier_num_blocks()
         self.comboBox_outlier_target.currentIndexChanged.connect(
             self._update_outlier_info
         )
@@ -543,10 +547,23 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.comboBox_outlier_method.setToolTip(
             "Detection statistic:\n"
             "  median_absolute_deviation — robust to non-Gaussian tails\n"
-            "  percentile — simpler rank-based cutoff"
+            "  percentile — simpler rank-based cutoff\n"
+            "  poisson — photon statistics of the group: works on sparse data,\n"
+            "    finds hot and dead pixels\n"
+            "  temporal_dispersion — how each pixel's counts vary over the frames:\n"
+            "    finds flickering, bursting and stuck pixels (reads the frames again)"
         )
         self.outlier_cutoff.setToolTip(
-            "Threshold in σ (MAD mode) or percentile above which pixels are flagged"
+            "Threshold in σ (MAD mode) or percentile above which pixels are flagged.\n"
+            "poisson and temporal_dispersion: significance in Gaussian σ; 5 flags\n"
+            "about one good pixel in a million, 3 about three in a thousand."
+        )
+        self.outlier_num_blocks.setToolTip(
+            "temporal_dispersion only: the loaded frames are cut, in time order,\n"
+            "into this many blocks of equal length (never more than the frames).\n"
+            "A pixel is tested if it collected about 10 photons per block.\n"
+            "Fewer blocks test more of a dim detector; more blocks resolve\n"
+            "shorter bursts, and hold one image per block in memory."
         )
         self.btn_outlier_roi.setToolTip(
             "AdjacentPixels only: draw a rectangle on the image to restrict the\n"
@@ -804,7 +821,49 @@ class SimpleMaskGUI(QMainWindow, Ui):
             "Within each box, clips extremes to the 5–95th percentile range, "
             "then flags pixels more than cutoff × std from the clipped mean."
         ),
+        ("CircularRings", "poisson"): (
+            "Divides the image into concentric q-rings. Within each ring, flags "
+            "pixels whose photon count is less likely than a cutoff-σ tail under "
+            "Poisson noise plus the spread the ring itself shows. Finds dead pixels."
+        ),
+        ("AdjacentPixels", "poisson"): (
+            "Divides the image, or the drawn rectangle ROI, into fixed-size "
+            "square boxes. Within each box, flags pixels whose photon count is "
+            "less likely than a cutoff-σ tail under Poisson noise plus the spread "
+            "the box itself shows. Finds dead pixels."
+        ),
+        ("CircularRings", "temporal_dispersion"): (
+            "Reads the frames again, in consecutive time blocks. Flags pixels whose "
+            "counts vary over the blocks unlike the other pixels of their q-ring: "
+            "flickering, bursting or stuck. Dim pixels are not tested."
+        ),
+        ("AdjacentPixels", "temporal_dispersion"): (
+            "Reads the frames again, in consecutive time blocks. Flags pixels whose "
+            "counts vary over the blocks unlike the other pixels of their box: "
+            "flickering, bursting or stuck. Dim pixels are not tested."
+        ),
     }
+
+    # Outlier-tab method name -> SimpleMaskModel method.
+    _OUTLIER_METHODS = {
+        "percentile": "percentile",
+        "median_absolute_deviation": "mad",
+        "poisson": "poisson",
+        "temporal_dispersion": "temporal",
+    }
+    # Default cutoff of the methods whose cutoff is a significance: at the 3
+    # of the spread-based methods they would flag thousands of good pixels.
+    _OUTLIER_SIGNIFICANCE_CUTOFF = 5.0
+
+    def _on_outlier_method_changed(self, method):
+        if method in ("poisson", "temporal_dispersion"):
+            self.outlier_cutoff.setValue(self._OUTLIER_SIGNIFICANCE_CUTOFF)
+        self._sync_outlier_num_blocks()
+
+    def _sync_outlier_num_blocks(self):
+        # the time blocks are those of the temporal method only
+        temporal = self.comboBox_outlier_method.currentText() == "temporal_dispersion"
+        self.outlier_num_blocks.setEnabled(temporal)
 
     def _on_outlier_target_changed(self):
         target = self.comboBox_outlier_target.currentText()
@@ -890,6 +949,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
     def mask_evaluate(self, target=None):
         if target is None or not self.is_ready():
             return
+        unavailable = None   # why the evaluation could not run, if it could not
+        blocks_used = ""     # how the temporal method cut the frames
 
         if target == "mask_file":
             kwargs = {
@@ -936,27 +997,57 @@ class SimpleMaskGUI(QMainWindow, Ui):
         elif target == "mask_outlier":
             num = self.outlier_num_roi.value()
             cutoff = self.outlier_cutoff.value()
-            method = self.comboBox_outlier_method.currentText()
-            method = {"percentile": "percentile", "median_absolute_deviation": "mad"}[
-                method
-            ]
+            method = self._OUTLIER_METHODS[self.comboBox_outlier_method.currentText()]
             outlier_target = self.comboBox_outlier_target.currentText()
+            temporal = method == "temporal"
+            num_blocks = self.outlier_num_blocks.value()
+            if temporal:
+                # the frames are read again: as slow as the load was
+                self.statusbar.showMessage("reading the frames in blocks...")
+                self.centralwidget.repaint()
 
-            if outlier_target == "CircularRings":
-                saxs1d, zero_loc = self.sm.compute_saxs1d(
-                    num=num, cutoff=cutoff, method=method
-                )
-                x_label = "q (Å⁻¹)"
-            else:  # AdjacentPixels
-                region = self._outlier_roi_region()
-                saxs1d, zero_loc = self.sm.compute_adjacent_saxs1d(
-                    box_size=num, cutoff=cutoff, method=method, region=region
-                )
-                x_label = "box index (sorted by mean)"
-                if region is not None:
-                    x_label += " — inside ROI"
-                    if not region.any():
-                        logger.warning("the outlier ROI lies outside the image")
+            try:
+                if outlier_target == "CircularRings":
+                    saxs1d, zero_loc = self.sm.compute_saxs1d(
+                        num=num, cutoff=cutoff, method=method, num_blocks=num_blocks
+                    )
+                    x_label = "q (Å⁻¹)"
+                else:  # AdjacentPixels
+                    region = self._outlier_roi_region()
+                    saxs1d, zero_loc = self.sm.compute_adjacent_saxs1d(
+                        box_size=num,
+                        cutoff=cutoff,
+                        method=method,
+                        region=region,
+                        num_blocks=num_blocks,
+                    )
+                    x_label = "box index (sorted by mean)"
+                    if region is not None:
+                        x_label += " — inside ROI"
+                        if not region.any():
+                            logger.warning("the outlier ROI lies outside the image")
+                if temporal:
+                    # kept by the model: not read again. Fewer blocks than
+                    # asked for when there are fewer frames.
+                    _, frames = self.sm.get_block_sums(num_blocks)
+                    shortest, longest = int(frames.min()), int(frames.max())
+                    length = (
+                        f"{shortest}-{longest} frames"
+                        if shortest != longest
+                        else "1 frame" if longest == 1 else f"{longest} frames"
+                    )
+                    blocks_used = f"; {len(frames)} time blocks of {length}"
+            except ValueError as exc:
+                if method not in ("poisson", "temporal"):
+                    raise
+                # A file without frames to count photons in, or to read in
+                # blocks. Evaluate to nothing, so that Apply does not apply
+                # what an earlier Evaluate found.
+                logger.warning("outlier method %s is not available: %s", method, exc)
+                unavailable = f"Not available for this file: {exc}"
+                saxs1d = np.zeros((5, 0))
+                zero_loc = np.zeros((2, 0), dtype=int)
+                x_label = ""
 
             self.mask_outlier_hdl.clear()
             p = self.mask_outlier_hdl
@@ -964,7 +1055,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
             p.plot(
                 saxs1d[0],
                 saxs1d[1],
-                name="average_ref",
+                name="median" if temporal else "average_ref",
                 pen=pg.mkPen(color="g", width=2),
             )
             # p.plot(saxs1d[0], saxs1d[4], name='average_raw',
@@ -979,7 +1070,9 @@ class SimpleMaskGUI(QMainWindow, Ui):
                 pen=pg.mkPen(color="r", width=2),
             )
             p.setLabel("bottom", x_label)
-            p.setLabel("left", "Intensity (a.u.)")
+            p.setLabel(
+                "left", "Index of dispersion" if temporal else "Intensity (a.u.)"
+            )
             p.setLogMode(y=True)
             kwargs = {"zero_loc": zero_loc}
 
@@ -987,7 +1080,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
             kwargs = {"constraints": self.model._data}
 
         msg = self.sm.mask_evaluate(target, **kwargs)
-        self.statusbar.showMessage(msg, 10000)
+        self.statusbar.showMessage(unavailable or f"{msg}{blocks_used}", 10000)
         self._show_channel("preview")
         return
 

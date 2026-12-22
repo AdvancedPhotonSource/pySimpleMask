@@ -15,6 +15,7 @@ import numpy as np
 from scipy.ndimage import gaussian_filter, median_filter
 
 from ..qmap import compute_display_center, compute_qmap
+from .io_utils import resolve_frame_range
 from .metadata import InvalidMetadataError
 
 logger = logging.getLogger(__name__)
@@ -114,10 +115,14 @@ class FileReader(object):
         self.scat_log = None
         # The format loader (reader/formats) of the readers that use one.
         self.loader = None
+        # (begin_idx, count) of the frames that scat is the mean of; None when
+        # the reader cannot tell (an image that was averaged elsewhere).
+        self.frame_range = None
 
     def prepare_data(self, *args, metadata_fname=None, **kwargs):
         self.metadata = self.get_metadata(metadata_fname=metadata_fname)
         self.scat = self.get_scattering(*args, **kwargs).astype(np.float32)
+        self.frame_range = self._averaged_frame_range(**kwargs)
         self.shape = self.scat.shape
         # update metadata shape with the real values
         self.metadata["detector_shape_x"] = self.shape[1]
@@ -187,6 +192,47 @@ class FileReader(object):
         if self.num_browsable_frames == 0:
             raise ValueError(f"the frames of {self.fname} cannot be browsed")
         return self.loader.get_frames_mean(begin_idx, end_idx)
+
+    def _averaged_frame_range(self, num_frames=-1, begin_idx=0, **_kwargs):
+        """``(begin_idx, count)`` of the frames that :meth:`get_scattering`
+        averages for these arguments; None when the loader cannot tell."""
+        total = getattr(self.loader, "num_frames_total", 0)
+        if not total:
+            return None
+        return begin_idx, resolve_frame_range(total, begin_idx, num_frames)
+
+    def get_block_sums(self, num_blocks=16):
+        """Photons of each pixel in consecutive blocks of the averaged frames.
+
+        The frames that ``scat`` is the mean of are cut in ``num_blocks``
+        blocks of (nearly) equal length, fewer when there are not that many
+        frames, and each block is read as its mean was at load: this reads
+        all of those frames again.
+
+        Returns:
+            (sums, frames): float32 ``(K, H, W)`` sums and the ``(K,)`` number
+            of frames in each block.
+
+        Raises:
+            ValueError: If the file has no frames to cut in blocks.
+        """
+        if self.loader is None or self.frame_range is None:
+            raise ValueError(f"the frames of {self.fname} cannot be read in blocks")
+        begin, count = self.frame_range
+        num_blocks = min(int(num_blocks), count)
+        if num_blocks < 2:
+            raise ValueError(
+                f"{self.fname}: {count} frame(s) cannot be cut in blocks"
+            )
+        edges = np.linspace(begin, begin + count, num_blocks + 1).astype(np.int64)
+        frames = np.diff(edges)
+        sums = np.empty((num_blocks, *self.shape), dtype=np.float32)
+        for k in range(num_blocks):
+            mean = self.loader.get_scattering(
+                num_frames=int(frames[k]), begin_idx=int(edges[k])
+            )
+            np.multiply(mean, frames[k], out=sums[k])
+        return sums, frames
 
     def get_metadata(self, *args, **kwargs):
         try:

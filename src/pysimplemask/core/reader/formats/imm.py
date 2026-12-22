@@ -100,6 +100,7 @@ class ImmDataset(ScatteringDataset):
     def __init__(self, fname, **kwargs):
         super().__init__(fname)
         self.toc, self.det_size, self.is_sparse = self._read_toc()
+        self.num_frames_total = len(self.toc)
 
     def _read_toc(self):
         """Build a table of contents: (payload_start, event_count) per frame."""

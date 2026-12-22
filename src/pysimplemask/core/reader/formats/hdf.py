@@ -42,9 +42,11 @@ class HdfDataset(ScatteringDataset):
         self.ndim = len(shape)
         if self.ndim == 2:
             self.det_size = tuple(shape)
+            self.num_frames_total = 1
         elif self.ndim == 3:
             self.det_size = tuple(shape[1:])
             self.num_browsable_frames = int(shape[0])
+            self.num_frames_total = int(shape[0])
         else:
             raise ValueError(f"unexpected dataset rank {self.ndim} for {data_path!r}")
 
