@@ -16,6 +16,13 @@ logger = logging.getLogger(__name__)
 METADATA_SUFFIX = "_metadata.hdf"
 
 
+# The mark that pySimpleMask puts on the q-map group it saves (attribute
+# ``creator``), and where that group is: in a q-map file, and in a result
+# file that the q-map was copied into.
+QMAP_CREATOR = "pysimplemask"
+QMAP_GROUPS = ("/qmap", "/xpcs/qmap")
+
+
 class InvalidMetadataError(ValueError):
     """Metadata was read but cannot be used (e.g. an unsupported geometry).
 

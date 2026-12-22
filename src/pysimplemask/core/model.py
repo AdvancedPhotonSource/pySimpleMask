@@ -28,6 +28,7 @@ from .partition import (
     hash_numpy_dict,
     optimize_integer_array,
 )
+from .reader.metadata import QMAP_CREATOR
 from .temporal_outlier import temporal_dispersion_outliers
 from .rasterize import (
     RoiPolygon,
@@ -331,6 +332,8 @@ class SimpleMaskModel(object):
                     dset.attrs["size"] = val.size
 
             group_handle.attrs["hash"] = hash_val
+            # which program wrote the group, and its version
+            group_handle.attrs["creator"] = QMAP_CREATOR
             group_handle.attrs["version"] = __version__
             if self._provenance is not None:
                 self._save_provenance(group_handle)

@@ -338,6 +338,18 @@ def test_the_record_is_that_of_the_partition_not_of_what_came_after(tmp_path):
         assert f["/qmap/metadata/energy"][()] == 8.0
 
 
+def test_the_file_names_the_program_that_wrote_it(tmp_path):
+    from pysimplemask import __version__
+
+    out = _save(_model(_scan(tmp_path, RAW)), tmp_path)
+    with h5py.File(out, "r") as f:
+        assert f["/qmap"].attrs["creator"] == "pysimplemask"
+        assert f["/qmap"].attrs["version"] == __version__
+    # and still does where boost_corr copies the group to
+    with h5py.File(_as_result_file(out, tmp_path / "result.hdf"), "r") as f:
+        assert f["/xpcs/qmap"].attrs["creator"] == "pysimplemask"
+
+
 def test_the_hash_is_that_of_the_partition_alone(tmp_path):
     m = _model(_scan(tmp_path, RAW))
     out = _save(m, tmp_path)

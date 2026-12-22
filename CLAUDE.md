@@ -210,7 +210,8 @@ axes and saves both: a coarse **dynamic** map (`dq_num` × `dp_num`) and a fine 
 map (`sq_num` × `sp_num`). `mode` is `"<axis0>-<axis1>"`, e.g. `q-phi`, `x-y`, or
 `eq-ephi` (ellipse-corrected q/phi — temporarily swaps `qmap["q"]`/`["phi"]` for the
 ellipse gradient, then restores). Results are written to HDF5 under group `/qmap` with a
-content `hash` and package `version` attribute; large integer arrays are lzf-compressed.
+content `hash`, `creator` (`"pysimplemask"`) and package `version` attribute; large
+integer arrays are lzf-compressed.
 When changing partition output, keep the dynamic/static pair and the
 `check_consistency(dqmap, sqmap, mask)` invariant intact.
 

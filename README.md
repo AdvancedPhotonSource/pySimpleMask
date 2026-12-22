@@ -68,7 +68,8 @@ and a **headless Python API** that can drive the full pipeline from scripts.
   per-frame or averaged display for multi-frame HDF5 files.
 - **Web viewer** — browser-based interface (Dash/Plotly) exposing the full mask and
   partition workflow; launch with `pysimplemask web`.
-- **Output** — TIFF mask, Nexus-compatible HDF5 partition (hash + version stamped),
+- **Output** — TIFF mask, Nexus-compatible HDF5 partition (stamped with its hash and
+  with `creator = "pysimplemask"` and the version, as attributes of `/qmap`),
   one-page PDF/PNG summary report (`pysimplemask report`), `pysimplemask-combine-qmaps` CLI to merge two partition files.
   The partition file also tells how it was made:
   - `/qmap/metadata` — the geometry exactly as in the parameter tree (energy,
