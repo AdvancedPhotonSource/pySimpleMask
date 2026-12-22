@@ -231,15 +231,22 @@ file gave); `metadata_loaded` is the snapshot that tells an edited value. A part
 that was loaded, not computed, has no provenance and is saved without one.
 
 `reader/metadata.read_saved_metadata(fname)` reads that geometry back, from `/qmap` or
-`/xpcs/qmap`, only where the group carries `creator == "pysimplemask"` and has a
-`metadata` subgroup (q-maps saved before those existed give nothing).
-`SimpleMaskModel.find_qmap_metadata(fname)` adds the checks against the loaded image
-(same shape and scattering geometry; returns the reason when there is nothing to take)
-and `load_qmap_metadata(fname)` sets the values and recomputes the q-map; a value that
-was a default in the file stays one (`FileReader.take_saved_metadata`). In the GUI this
+`/xpcs/qmap`, as far as the file has it: the `metadata` subgroup, and the scalars next
+to the partition for what that lacks (all that a q-map of an older pySimpleMask has).
+Neither the `creator` mark nor a complete set is required. The scalar
+`beam_center_x/y` is the *display* center, so it is returned apart
+(`display_center`) and `FileReader.take_saved_metadata` turns it into the
+parameter-tree center with the swing angles that then hold (those of the file if it has
+them, else the image's). `SimpleMaskModel.find_qmap_metadata(fname)` tells which of
+the values the loaded image takes (`keys`; none → the reason) and
+`load_qmap_metadata(fname)` sets them and recomputes the q-map; what the file lacks
+stays, and a value that was a default in the file stays one. There is no check of
+detector shape or scattering geometry: any file with a key is offered. In the GUI this
 is the **Load Metadata** checkbox of the Blemish/Files tab: enabled by
-`_sync_maskfile_metadata_box` (on a new file name and on a new dataset), acted on in
-`mask_apply("mask_file")`, never on Evaluate.
+`_sync_maskfile_metadata_box` (on a new file name and on a new dataset) whenever the
+file has a key, acted on in `mask_apply("mask_file")`, never on Evaluate.
+`XPCSResultReader` still takes the subgroup only when it is complete and of its own
+scattering geometry, else the scalars as before.
 
 ## Conventions
 

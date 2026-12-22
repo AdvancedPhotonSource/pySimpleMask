@@ -398,42 +398,107 @@ def test_a_default_that_is_taken_from_a_qmap_file_stays_a_default(tmp_path):
     assert "detector_distance" in m.default_metadata_keys()
 
 
+def _older_qmap(qmap_file, path, keep=None):
+    """``qmap_file`` as an older pySimpleMask saved it: no mark, no group
+    ``metadata``, only the scalars next to the partition (``keep``: only
+    those of them)."""
+    scalars = ("energy", "detector_distance", "pixel_size", "beam_center_x",
+               "beam_center_y")
+    with h5py.File(qmap_file, "r") as src, h5py.File(path, "w") as dst:
+        src.copy("/qmap", dst)
+        del dst["/qmap/metadata"], dst["/qmap/processing"]
+        del dst["/qmap"].attrs["creator"]
+        for key in scalars:
+            if keep is not None and key not in keep:
+                del dst["/qmap"][key]
+    return str(path)
+
+
 def test_geometry_is_not_taken_from_a_file_that_has_none_to_give(tmp_path):
-    first = _model(_scan(tmp_path, RAW))
-    qmap_file = _save(first, tmp_path)
     m = _model(_scan(tmp_path, name="other.h5"))
     before = dict(m.dset.metadata)
 
-    # a TIFF, an HDF file of something else, a q-map without the mark of
-    # pySimpleMask, and one that was saved without its geometry
+    # a TIFF, an HDF file of something else, and no file at all
     tif = tmp_path / "mask.tif"
     tifffile.imwrite(tif, np.ones((H, W), np.uint8), photometric="minisblack")
-    unmarked = tmp_path / "unmarked.hdf"
-    bare = tmp_path / "bare.hdf"
-    for path in (unmarked, bare):
-        with h5py.File(qmap_file, "r") as src, h5py.File(path, "w") as dst:
-            src.copy("/qmap", dst)
-    with h5py.File(unmarked, "r+") as f:
-        del f["/qmap"].attrs["creator"]
-    with h5py.File(bare, "r+") as f:
-        del f["/qmap/metadata"]
-    for fname in (tif, _scan(tmp_path, name="raw.h5"), unmarked, bare,
+    mask_only = tmp_path / "mask.h5"
+    with h5py.File(mask_only, "w") as f:
+        f["/qmap/mask"] = np.ones((H, W), bool)
+    for fname in (tif, _scan(tmp_path, name="raw.h5"), mask_only,
                   tmp_path / "missing.hdf"):
         saved, reason = m.find_qmap_metadata(str(fname))
-        assert saved is None and "not a q-map file of pySimpleMask" in reason
+        assert saved is None and reason == "the file has none of the geometry values"
         assert m.load_qmap_metadata(str(fname)) == {}
     assert m.dset.metadata == before
 
 
-def test_geometry_of_another_detector_is_not_taken(tmp_path):
+def test_the_mark_of_pysimplemask_is_not_needed(tmp_path):
+    qmap_file = _save(_model(_scan(tmp_path, RAW)), tmp_path)
+    with h5py.File(qmap_file, "r+") as f:
+        del f["/qmap"].attrs["creator"]
+    m = _model(_scan(tmp_path, name="other.h5"))
+    taken = m.load_qmap_metadata(qmap_file)
+    assert taken["swing_angle_horizontal"] == 0.5
+    assert (taken["beam_center_x"], taken["beam_center_y"]) == (30.0, 20.0)
+
+
+def test_an_older_qmap_gives_the_part_it_has(tmp_path):
+    first = _model(_scan(tmp_path, RAW))             # swing 0.5, center (30, 20)
+    older = _older_qmap(_save(first, tmp_path), tmp_path / "older.hdf")
+
+    # for a scan of the same setup: its swing angle is kept, and the center
+    # is the one that puts the beam where the file says
+    m = _model(_scan(tmp_path, RAW, name="next.h5"))
+    m.update_parameters({"beam_center_x": 1.0, "beam_center_y": 2.0, "energy": 5.0})
+    saved, _ = m.find_qmap_metadata(older)
+    assert sorted(saved["keys"]) == [
+        "beam_center_x", "beam_center_y", "detector_distance", "energy", "pixel_size",
+    ]
+    taken = m.load_qmap_metadata(older)
+    assert sorted(taken) == sorted(saved["keys"])
+    assert m.dset.metadata["swing_angle_horizontal"] == 0.5
+    assert m.dset.metadata["beam_center_x"] == pytest.approx(30.0)
+    assert m.dset.metadata["beam_center_y"] == pytest.approx(20.0)
+    assert m.dset.metadata["energy"] == 8.0
+    assert m.get_center("xy") == pytest.approx(first.get_center("xy"))
+    np.testing.assert_allclose(m.qmap["q"], first.qmap["q"])
+
+    # for a scan that knows of no swing angle: the beam is still where the
+    # file says, which is all that can be had
+    m = _model(_scan(tmp_path, name="no_metadata.h5"))
+    m.load_qmap_metadata(older)
+    assert m.dset.metadata["swing_angle_horizontal"] == 0.0
+    assert m.get_center("xy") == pytest.approx(first.get_center("xy"))
+    assert m.dset.metadata["beam_center_x"] == pytest.approx(first.get_center("xy")[0])
+
+
+def test_a_single_value_is_enough(tmp_path):
+    first = _model(_scan(tmp_path, RAW))
+    partial = _older_qmap(_save(first, tmp_path), tmp_path / "partial.hdf",
+                          keep=("energy",))
+    m = _model(_scan(tmp_path, name="other.h5"))
+    before = dict(m.dset.metadata)
+
+    saved, reason = m.find_qmap_metadata(partial)
+    assert saved["keys"] == ["energy"] and reason == ""
+    assert m.load_qmap_metadata(partial) == {"energy": 8.0}
+    after = dict(m.dset.metadata)
+    assert after.pop("energy") == 8.0 and before.pop("energy") != 8.0
+    assert after == before          # what the file does not have stays
+
+
+def test_geometry_of_another_detector_shape_can_be_taken(tmp_path):
+    # that is for the user to decide: the values are there
     qmap_file = _save(_model(_scan(tmp_path, RAW)), tmp_path)
     other = tmp_path / "wide.h5"
     with h5py.File(other, "w") as f:
         f["/entry/data/data"] = np.ones((4, H, W + 8), np.uint16)
     m = _model(str(other))
     saved, reason = m.find_qmap_metadata(qmap_file)
-    assert saved is None and reason == f"its geometry is that of a {H} x {W} image"
-    assert m.load_qmap_metadata(qmap_file) == {}
+    assert saved is not None and saved["shape"] == (H, W)
+    taken = m.load_qmap_metadata(qmap_file)
+    assert taken["energy"] == 8.0 and "detector_shape_x" not in taken
+    assert m.dset.metadata["detector_shape_x"] == W + 8
 
 
 # ------------------------------------------------- reading a result file back

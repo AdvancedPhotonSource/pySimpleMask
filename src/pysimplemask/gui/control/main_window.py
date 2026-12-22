@@ -1413,39 +1413,40 @@ class SimpleMaskGUI(QMainWindow, Ui):
                         break
 
     _MASKFILE_METADATA_TIP = (
-        "When the mask is applied, also take the geometry that pySimpleMask\n"
-        "saved in the file (beam center, distance, energy, swing angles, ...)\n"
-        "into the metadata, and recompute the q-map with it.\n"
-        "Only a q-map file of pySimpleMask, or a result file made with one,\n"
-        "has it; a TIFF or another HDF file does not."
+        "When the mask is applied, also take the geometry that the file has\n"
+        "(beam center, distance, energy, pixel size, swing angles, ...) into\n"
+        "the metadata, and recompute the q-map with it.\n"
+        "A q-map or result file gives what it has, which can be a part:\n"
+        "a q-map of an older pySimpleMask has no swing angles, so those of\n"
+        "the image are kept. What the file does not have is left as it is."
     )
 
     def _sync_maskfile_metadata_box(self, *_args) -> None:
-        """Enable "Load Metadata" for a mask file that has a geometry to load
-        for the image: a q-map of pySimpleMask. Anything else greys it out,
-        with the reason in the tooltip."""
+        """Enable "Load Metadata" for a mask file that has any of the
+        geometry values of the image, be it a part of them. A file that has
+        none (a TIFF, an HDF file of something else) greys it out. The
+        tooltip tells what the file gives, or why it gives nothing."""
         fname = self.maskfile_fname.text()
-        reason = "no mask file is selected"
-        available = False
-        if fname and self.is_ready():
+        saved, reason = None, "no mask file is selected"
+        if fname:
             saved, reason = self.sm.find_qmap_metadata(fname)
-            available = saved is not None
-        self.checkBox_maskfile_metadata.setEnabled(available)
-        tip = self._MASKFILE_METADATA_TIP
-        if not available:
-            tip += f"\n\nNot available: {reason}."
-        self.checkBox_maskfile_metadata.setToolTip(tip)
+        self.checkBox_maskfile_metadata.setEnabled(saved is not None)
+        if saved is not None:
+            note = "The file gives: " + ", ".join(saved["keys"]) + "."
+        else:
+            note = f"Not available: {reason}."
+        self.checkBox_maskfile_metadata.setToolTip(
+            f"{self._MASKFILE_METADATA_TIP}\n\n{note}"
+        )
 
     def _load_maskfile_metadata(self) -> None:
-        """After the mask of a file was applied: take the geometry of that
-        file too, if "Load Metadata" is on and the file has one."""
+        """When the mask of the file is applied: take the geometry of the
+        file too, if "Load Metadata" is on (which it can only be for a file
+        that has some)."""
         box = self.checkBox_maskfile_metadata
         if not (box.isEnabled() and box.isChecked()):
             return
-        # the file that the applied mask is of, whatever the box holds now
-        fname = self.sm.mask_kernel.workers["mask_file"].fname
-        if not fname:
-            return
+        fname = self.maskfile_fname.text()
         taken = self.sm.load_qmap_metadata(fname)
         if not taken:
             return

@@ -46,20 +46,49 @@ def _normalize(value):
     return value
 
 
-def read_saved_metadata(fname):
-    """Read the geometry that pySimpleMask saved with a partition.
+def _scalars(group):
+    """The numeric 0-d datasets directly in ``group``, as floats."""
+    values = {}
+    for key, dset in group.items():
+        if not isinstance(dset, h5py.Dataset) or dset.shape != ():
+            continue
+        if dset.dtype.kind in "iuf":
+            values[key] = float(dset[()])
+    return values
 
-    ``SimpleMaskModel.save_partition`` writes it as the group ``metadata`` of
-    the q-map group: the values of the parameter tree, each with its origin.
-    The file is a q-map file or a result file that the q-map was copied
-    into; the q-map group must carry the mark of pySimpleMask.
+
+def read_saved_metadata(fname):
+    """Read the geometry that was saved with a partition, as far as the file
+    has it.
+
+    It is looked for in the q-map group (``/qmap`` of a q-map file,
+    ``/xpcs/qmap`` of a result file that the q-map was copied into), in two
+    forms:
+
+    - the group ``metadata`` that ``SimpleMaskModel.save_partition`` writes:
+      the values of the parameter tree, each with its origin;
+    - the scalars next to the partition (energy, detector_distance,
+      pixel_size, beam_center_x, beam_center_y), which is all that a q-map of
+      an older pySimpleMask has. Their beam center is where the direct beam
+      meets the detector plane, the shift of the swing angles included.
+
+    The file need be neither complete nor marked as written by pySimpleMask:
+    whatever it has of this is returned.
 
     Returns:
-        None if ``fname`` is no such file (not HDF5, not of pySimpleMask, or
-        saved without its geometry). Else a dict with ``values`` (key ->
-        float), ``origins`` (key -> ``"file"``, ``"default"``, ``"edited"``
-        or ``"image"``), the ``scattering_geometry``, and the ``shape``
-        (rows, columns) of the image they are for, None if it is not told.
+        None if ``fname`` has none of it (not HDF5, no q-map group, no value).
+        Else a dict with
+
+        - ``values``: key -> float, as in the parameter tree: those of the
+          group ``metadata``, and the scalars for what it lacks, but for the
+          beam center;
+        - ``display_center``: the ``beam_center_x`` / ``beam_center_y`` of the
+          scalars, where the group ``metadata`` does not give that one. It is
+          not the value of the parameter tree unless the swing angles are 0;
+        - ``origins``: key -> ``"file"``, ``"default"``, ``"edited"`` or
+          ``"image"``, for the values of the group ``metadata``;
+        - ``scattering_geometry``: ``""`` if the file does not tell;
+        - ``shape``: (rows, columns) of the image, None if it does not tell.
     """
     try:
         if not h5py.is_hdf5(fname):
@@ -69,19 +98,24 @@ def read_saved_metadata(fname):
                 qmap = f.get(root)
                 if not isinstance(qmap, h5py.Group):
                     continue
-                if qmap.attrs.get("creator") != QMAP_CREATOR:
-                    continue
+                values, origins, geometry = {}, {}, ""
                 group = qmap.get("metadata")
-                if not isinstance(group, h5py.Group):
+                if isinstance(group, h5py.Group):
+                    values = _scalars(group)
+                    origins = {
+                        key: str(group[key].attrs.get("origin", "")) for key in values
+                    }
+                    geometry = str(group.attrs.get("scattering_geometry", ""))
+                display_center = {}
+                for key, value in _scalars(qmap).items():
+                    if key in values:
+                        continue
+                    if key in ("beam_center_x", "beam_center_y"):
+                        display_center[key] = value
+                    else:
+                        values[key] = value
+                if not values and not display_center:
                     continue
-                values, origins = {}, {}
-                for key, dset in group.items():
-                    if not isinstance(dset, h5py.Dataset) or dset.shape != ():
-                        continue
-                    if dset.dtype.kind not in "iuf":
-                        continue
-                    values[key] = float(dset[()])
-                    origins[key] = str(dset.attrs.get("origin", ""))
                 shape = None
                 if "detector_shape_y" in values and "detector_shape_x" in values:
                     shape = (
@@ -90,10 +124,9 @@ def read_saved_metadata(fname):
                     )
                 return {
                     "values": values,
+                    "display_center": display_center,
                     "origins": origins,
-                    "scattering_geometry": str(
-                        group.attrs.get("scattering_geometry", "")
-                    ),
+                    "scattering_geometry": geometry,
                     "shape": shape,
                 }
     except (OSError, TypeError, ValueError):

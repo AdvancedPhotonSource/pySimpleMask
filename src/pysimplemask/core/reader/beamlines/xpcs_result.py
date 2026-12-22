@@ -124,6 +124,8 @@ class XPCSResultReader(FileReader):
         saved = read_saved_metadata(self.fname)
         if saved is None or saved["scattering_geometry"] != self.stype:
             return None
+        # all of it, and as in the parameter tree: a file that only has the
+        # scalars is read from them, as before
         if any(key not in saved["values"] for key in _SAVED_METADATA_KEYS):
             return None
         meta = {}

@@ -1468,36 +1468,75 @@ def test_load_metadata_box_starts_checked_and_greyed_out(qapp):
     assert "no mask file is selected" in box.toolTip()
 
 
-def test_load_metadata_box_is_live_for_a_pysimplemask_qmap_only(qapp, tmp_path):
+def test_load_metadata_box_is_live_for_a_file_that_has_the_keys(qapp, tmp_path):
     gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
     box = gui.checkBox_maskfile_metadata
     qmap_file = _qmap_file_of_another_scan(tmp_path)
 
     _select_mask_file(gui, qmap_file)
     assert box.isEnabled() and box.isChecked()
-    assert "Not available" not in box.toolTip()
+    assert "The file gives:" in box.toolTip()
+    assert "swing_angle_horizontal" in box.toolTip()
     assert gui.comboBox_hdffile_path.currentText() == "/qmap/mask"
 
-    # a TIFF
+    # a TIFF has none
     tif = str(tmp_path / "mask.tif")
     tifffile.imwrite(tif, np.ones((20, 24), np.uint8), photometric="minisblack")
     _select_mask_file(gui, tif)
     assert not box.isEnabled() and box.isChecked()
-    assert "Not available: not a q-map file of pySimpleMask" in box.toolTip()
+    assert "Not available: the file has none of the geometry values" in box.toolTip()
 
-    # an HDF file that is not of pySimpleMask: the same q-map without its mark
-    foreign = str(tmp_path / "foreign.hdf")
-    with h5py.File(qmap_file, "r") as src, h5py.File(foreign, "w") as dst:
-        src.copy("/qmap", dst)
-        del dst["/qmap"].attrs["creator"]
-    _select_mask_file(gui, foreign)
+    # an HDF file with a mask and nothing else has none either
+    mask_only = str(tmp_path / "mask_only.h5")
+    with h5py.File(mask_only, "w") as f:
+        f["/qmap/mask"] = np.ones((20, 24), bool)
+    _select_mask_file(gui, mask_only)
     assert not box.isEnabled()
 
-    # back to the q-map, then a path typed into the box
-    _select_mask_file(gui, qmap_file)
+    # a q-map as an older pySimpleMask saved it: no mark, no group of the
+    # geometry, the scalars only. A part is enough.
+    older = str(tmp_path / "older.hdf")
+    with h5py.File(qmap_file, "r") as src, h5py.File(older, "w") as dst:
+        src.copy("/qmap", dst)
+        del dst["/qmap/metadata"], dst["/qmap"].attrs["creator"]
+        del dst["/qmap/pixel_size"], dst["/qmap/beam_center_y"]
+    _select_mask_file(gui, older)
     assert box.isEnabled()
+    gives = box.toolTip().split("The file gives: ")[1]
+    assert sorted(gives.rstrip(".").split(", ")) == [
+        "beam_center_x", "detector_distance", "energy",
+    ]
+
+    # a path typed into the box
     gui.maskfile_fname.setText(str(tmp_path / "no_such_file.hdf"))
     assert not box.isEnabled()
+    gui.maskfile_fname.setText(qmap_file)
+    assert box.isEnabled()
+
+
+def test_applying_the_mask_of_an_older_qmap_loads_the_part_it_has(qapp, tmp_path):
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot()
+    qmap_file = _qmap_file_of_another_scan(tmp_path)
+    older = str(tmp_path / "older.hdf")
+    with h5py.File(qmap_file, "r") as src, h5py.File(older, "w") as dst:
+        src.copy("/qmap", dst)
+        del dst["/qmap/metadata"], dst["/qmap"].attrs["creator"]
+        display_x = dst["/qmap/beam_center_x"][()]
+    before = dict(gui.sm.dset.metadata)
+    _select_mask_file(gui, older)
+
+    gui.mask_evaluate("mask_file")
+    gui.mask_apply("mask_file")
+
+    meta = gui.sm.dset.metadata
+    assert (meta["energy"], meta["detector_distance"]) == (9.5, 7.0)
+    # no swing angle in the file: that of the image stays, and the beam is
+    # where the file has it
+    assert meta["swing_angle_horizontal"] == before["swing_angle_horizontal"] == 0.0
+    assert gui.sm.get_center("xy")[0] == pytest.approx(display_x)
+    assert not gui.sm.mask[0, 3]
+    assert gui.statusbar.currentMessage().startswith("Metadata loaded from older.hdf")
 
 
 def test_applying_the_mask_of_a_qmap_loads_its_metadata(qapp, tmp_path):
@@ -1539,21 +1578,38 @@ def test_unchecked_load_metadata_applies_the_mask_alone(qapp, tmp_path):
 
 
 def test_load_metadata_box_follows_the_image_that_is_loaded(qapp, tmp_path):
-    # the q-map is for a 20 x 24 image: greyed out for another shape
     qmap_file = _qmap_file_of_another_scan(tmp_path)
-    gui = _load_gui(tmp_path, np.ones((3, 20, 32), dtype=np.uint16))
-    gui.maskfile_fname.setText(qmap_file)
+    gui = SimpleMaskGUI()
     box = gui.checkBox_maskfile_metadata
-    assert not box.isEnabled()
-    assert "that of a 20 x 24 image" in box.toolTip()
+    gui.maskfile_fname.setText(qmap_file)
+    assert not box.isEnabled()          # the keys are those of an image
+    assert "no image is loaded" in box.toolTip()
 
-    path = tmp_path / "same_shape.h5"
+    path = tmp_path / "scan.h5"
     with h5py.File(path, "w") as h:
         h["/entry/data/data"] = np.ones((3, 20, 24), dtype=np.uint16)
     gui.fname.setText(str(path))
     gui.comboBox_beamline.setCurrentText("APS_8IDI")
     assert gui.load()
     assert box.isEnabled()
+
+
+def test_metadata_of_a_qmap_of_another_shape_can_be_loaded(qapp, tmp_path):
+    # its mask does not fit the image, but its geometry values are there
+    qmap_file = _qmap_file_of_another_scan(tmp_path)        # 20 x 24
+    gui = _load_gui(tmp_path, np.ones((3, 20, 32), dtype=np.uint16))
+    gui.plot()
+    mask_before = gui.sm.mask.copy()
+    _select_mask_file(gui, qmap_file)
+    assert gui.checkBox_maskfile_metadata.isEnabled()
+    assert gui.comboBox_hdffile_path.count() == 0           # no mask to apply
+
+    gui.mask_evaluate("mask_file")
+    gui.mask_apply("mask_file")
+
+    assert gui.sm.dset.metadata["energy"] == 9.5
+    assert gui.sm.dset.metadata["detector_shape_x"] == 32
+    np.testing.assert_array_equal(gui.sm.mask, mask_before)
 
 
 def _apply_parametrization_groups(gui, constraints):

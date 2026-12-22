@@ -821,35 +821,41 @@ class SimpleMaskModel(object):
         return [key for key, item in values.items() if item["origin"] == "default"]
 
     def find_qmap_metadata(self, fname):
-        """The geometry that pySimpleMask saved in the q-map file ``fname``
-        (or in a result file made with it), if it fits the loaded image.
+        """What the file ``fname`` has of the geometry of the loaded image: a
+        q-map file or a result file, of any age, see ``read_saved_metadata``.
+        A part of the values is enough.
 
         Returns ``(saved, reason)``: ``saved`` as ``read_saved_metadata``
-        gives it, or None with the ``reason`` why there is nothing to take.
+        gives it, with ``keys``, the values that the loaded image would take;
+        or None with the ``reason`` when there is none to take.
         """
         if self.dset is None:
             return None, "no image is loaded"
         saved = read_saved_metadata(fname)
-        if saved is None:
-            return None, "not a q-map file of pySimpleMask with its geometry"
-        shape = saved["shape"]
-        if shape is not None and shape != tuple(self.shape):
-            return None, f"its geometry is that of a {shape[0]} x {shape[1]} image"
-        if saved["scattering_geometry"] != self.dset.stype:
-            geometry = saved["scattering_geometry"].lower()
-            return None, f"its geometry is a {geometry} one"
+        keys = []
+        if saved is not None:
+            keys = [
+                key
+                for key in (*saved["values"], *saved["display_center"])
+                if self.dset.takes_metadata(key)
+            ]
+        if not keys:
+            return None, "the file has none of the geometry values"
+        saved["keys"] = keys
         return saved, ""
 
     def load_qmap_metadata(self, fname):
-        """Take the geometry of the q-map file ``fname`` (see
+        """Take what the file ``fname`` has of the geometry (see
         ``find_qmap_metadata``) for the loaded image, and recompute the q-map
-        with it. Returns the values that were set; none if the file has no
-        geometry that fits."""
+        with it. What the file does not have stays as it is. Returns the
+        values that were set; none if the file has none."""
         saved, reason = self.find_qmap_metadata(fname)
         if saved is None:
             logger.info("no geometry is taken from %s: %s", fname, reason)
             return {}
-        taken = self.dset.take_saved_metadata(saved["values"], saved["origins"])
+        taken = self.dset.take_saved_metadata(
+            saved["values"], saved["origins"], saved["display_center"]
+        )
         self.update_parameters()
         logger.info("geometry taken from %s: %s", fname, ", ".join(taken))
         return taken

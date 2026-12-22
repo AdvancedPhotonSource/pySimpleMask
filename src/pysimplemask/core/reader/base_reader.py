@@ -338,25 +338,49 @@ class FileReader(object):
         if new_metadata:
             self.metadata.update(new_metadata)
 
-    def take_saved_metadata(self, values, origins):
+    def takes_metadata(self, key):
+        """Whether ``key`` is a geometry value of this reader that can be set
+        from a file: not the shape of the image, not a name."""
+        if key not in self.metadata or key in _HIDDEN_METADATA_KEYS:
+            return False
+        return not isinstance(self.metadata[key], str)
+
+    def take_saved_metadata(self, values, origins, display_center=None):
         """Set the geometry values that were saved with a partition (see
-        ``reader.metadata.read_saved_metadata``): those that this reader has,
-        but for the shape of the image. A value that was a default there is
+        ``reader.metadata.read_saved_metadata``): those of them that this
+        reader has, which can be a part. A value that was a default there is
         still one here; the others count as edited.
+
+        ``display_center`` is a beam center given as the point where the
+        direct beam meets the detector plane, as an older q-map has it. The
+        center of the metadata is set so that the beam meets it there, with
+        the distance, pixel size and swing angles that hold once ``values``
+        are set: the swing angles of the file if it has them, else the
+        present ones.
 
         Returns the values that were set.
         """
         taken = {}
         for key, value in values.items():
-            if key not in self.metadata or key in _HIDDEN_METADATA_KEYS:
-                continue
-            if isinstance(self.metadata[key], str):
+            if not self.takes_metadata(key):
                 continue
             self.metadata[key] = value
             if origins.get(key) == "default":
                 self.metadata_loaded[key] = value
                 self.metadata_defaults.add(key)
             taken[key] = value
+
+        if display_center:
+            shift_v, shift_h = compute_display_center(
+                (0.0, 0.0),
+                self.metadata["detector_distance"],
+                self.metadata["pixel_size"],
+                self.metadata.get("swing_angle_horizontal", 0),
+                self.metadata.get("swing_angle_vertical", 0),
+            )
+            for key, shift in (("beam_center_x", shift_h), ("beam_center_y", shift_v)):
+                if key in display_center and self.takes_metadata(key):
+                    self.metadata[key] = taken[key] = display_center[key] - shift
         return taken
 
     def compute_qmap(self):
