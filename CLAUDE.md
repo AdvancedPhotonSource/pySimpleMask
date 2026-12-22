@@ -38,6 +38,7 @@ pysimplemask --path /data/dir      # launch with a starting directory; its datas
 pysimplemask --path /data/scan.h5  # launch and load that dataset (a file that fails to load: start in its directory)
 pysimplemask-combine-qmaps a.h5 b.h5 out.h5   # merge two qmap HDF5 files
 pysimplemask report qmap.h5 -o report.png     # generate PDF/PNG report from qmap
+pysimplemask blemish a.h5 b.h5 c.h5 -o blemish.tif   # blemish from the bad pixels that recur in several scans
 
 
 make test                          # pytest tests   (or: pytest tests)
@@ -61,9 +62,12 @@ m.save_partition("out.hdf"); m.save_mask("mask.tif")
 ```
 
 **Tests** live in `tests/core/` (synthetic fixtures, no external data): `reader/` (52),
-plus io, rasterize, partition helpers, find-center, outlier removal, and a headless model
-test asserting `import pysimplemask` stays Qt-free. `tests/gui/` has offscreen GUI
-regression tests (find-center button path, update_parameters). 103 tests total.
+plus io, rasterize, partition helpers, find-center, outlier removal (spread-based,
+photon-statistics and temporal, the last two on simulated Poisson counts), the blemish
+builder, and a headless model test asserting `import pysimplemask` stays Qt-free.
+`tests/gui/` has offscreen GUI regression tests (find-center button path,
+update_parameters, the Outlier tab), `tests/cli/` and `tests/web/` the subcommands and
+the web callbacks.
 Verify GUI changes by launching, or with an offscreen construct smoke
 (`QT_QPA_PLATFORM=offscreen`).
 
@@ -111,11 +115,38 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   default in `SimpleMaskModel.find_center` caps the crop for speed on large detectors.
 - `outlier_removal.py` — two strategies: `outlier_removal_with_saxs` (circular q-rings)
   and `outlier_removal_adjacent_boxes` (fixed-size spatial tiles, sorted brightest-first).
-  Both share `compute_outlier_percentile` / `compute_outlier_mad` helpers.
+  Both share the per-group statistics `compute_outlier_percentile` / `compute_outlier_mad`
+  (spread of the intensities) and `compute_outlier_poisson` (`method="poisson"`): the
+  mean image times `num_frames` is photon counts, whose limits come from Poisson noise
+  plus the excess variance the group shows (negative binomial), at a tail probability
+  set by the cutoff in Gaussian sigmas. It keeps empty pixels as data, so it works on
+  sparse data and flags dead pixels; negative/non-finite values are neither used nor
+  flagged. The limits are fitted to the majority of the group; when more than 2 % of it
+  ends up as non-empty outliers the group is taken for two populations (a ring that a
+  shadow crosses) and gets the wide limits of its central 90 % instead — without this
+  a real scan lost 10 % of its pixels. `box_label_map` labels pixels by box, for the
+  temporal test.
   `outlier_removal_adjacent_boxes` takes an optional boolean `region` (the GUI's
   Outlier-tab rectangle ROI, `OUTLIER_ROI_KEY` on the canvas) that restricts the
   removal to part of the image; the tile grid is then anchored at the region's
   bounding box with clipped edge tiles.
+- `temporal_outlier.py` — `temporal_dispersion_outliers(block_sums, block_frames,
+  labels, mask)`: chi-square of each pixel's counts over K blocks of frames against
+  its group's share per block, as a z-score among the group (a per-group `beta`
+  absorbs speckle dynamics; two passes so a burst cannot distort its group's
+  expectation). Finds flickering, bursting and stuck pixels. Pixels below
+  `min_block_counts` (10) photons per block are not tested. The blocks come from
+  `FileReader.get_block_sums` (K calls of the loader's `get_scattering` over
+  `frame_range`, the frames `scat` is the mean of), which reads the frames again;
+  `SimpleMaskModel.get_block_sums` keeps the last result. `compute_saxs1d` and
+  `compute_adjacent_saxs1d` take `method="poisson"` / `"temporal"`.
+- `blemish.py` — `build_blemish(fnames, ...)`: `detect_bad_pixels` on each scan (the
+  poisson test in boxes and in q-rings, the temporal test in boxes; boxes need no beam
+  center but are blind where the intensity falls steeply, rings see there, and an
+  off center costs them detections, not false ones), then `vote_bad_pixels`: bad if
+  an outlier in `min_votes` scans and in `min_fraction` of the scans where the pixel
+  was an outlier or counted photons (an empty, unflagged pixel has no say, so a dead
+  pixel is not outvoted by dim scans). Behind `pysimplemask blemish`.
 - `ellipse_util.py` — ellipse-fit q-correction for the eq-ephi partition mode.
 - `report.py` — `generate_report(model, output_path)` and `generate_report_from_qmap(qmap_file, ...)`:
   generates a 2×3 PDF/PNG summary report (blemish, masked scattering, mask, beam-center crop with

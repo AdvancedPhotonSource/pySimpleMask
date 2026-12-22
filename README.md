@@ -22,10 +22,25 @@ and a **headless Python API** that can drive the full pipeline from scripts.
   - Blemish/bad-pixel maps (TIFF or HDF5).
   - Additional mask file import (TIFF or HDF5).
   - Manual pixel selection by click or coordinate list.
-  - **Outlier removal** — two strategies:
+  - **Outlier removal** — two ways to group the pixels that should look alike:
     - *CircularRings*: SAXS 1-D azimuthal average comparison per q-ring.
     - *AdjacentPixels*: fixed-size spatial boxes, sorted brightest-first.
-    - Both support percentile-clip and MAD metrics.
+    - and four statistics to compare them by:
+      - *percentile* and *median_absolute_deviation*: the spread of the group's
+        intensities; the cutoff multiplies that spread.
+      - *poisson*: the photon statistics of the group (Poisson noise plus the
+        excess spread the group itself shows). The cutoff is a significance in
+        Gaussian σ, so it means the same at every intensity; it holds for sparse
+        data, where most pixels count nothing, and it finds **dead pixels**: an
+        empty pixel is an outlier only where its neighbours make that improbable.
+      - *temporal_dispersion*: how each pixel's counts vary over the frames,
+        compared with its group. Finds **flickering, bursting and stuck pixels**,
+        which can have a perfectly ordinary mean, and tells a hot pixel from a
+        bright speckle of a slow sample. Reads the frames a second time, cut in
+        time order into the number of **Time blocks** set on the tab (16 by
+        default, never more than the loaded frames); pixels with fewer than 10
+        photons per block are not tested, so fewer blocks test more of a dim
+        detector and more blocks resolve shorter bursts.
   - Parametric masking by q-map range (q, phi, x, y, …); each constraint row gets a
     1-based group-index, so a set of non-overlapping ranges can double as an explicit
     dynamic-q grouping for partitioning (see below).
@@ -55,6 +70,8 @@ and a **headless Python API** that can drive the full pipeline from scripts.
   partition workflow; launch with `pysimplemask web`.
 - **Output** — TIFF mask, Nexus-compatible HDF5 partition (hash + version stamped),
   one-page PDF/PNG summary report (`pysimplemask report`), `pysimplemask-combine-qmaps` CLI to merge two partition files.
+- **Blemish builder** — `pysimplemask blemish` searches several scans for outlier
+  pixels and keeps those that recur, which are the detector's and not a sample's.
 
 ## Installation
 
@@ -117,11 +134,23 @@ m.add_polygon([(r0, c0), (r1, c1), (r2, c2)], mode="exclusive")
 m.evaluate_draw()
 m.mask_apply("mask_draw")
 
+# bad pixels: hot and dead ones by photon statistics within q-rings, then
+# flickering and stuck ones by how their counts vary over the frames
+_, zero_loc = m.compute_saxs1d(method="poisson", cutoff=5.0, num=180)
+m.mask_evaluate("mask_outlier", zero_loc=zero_loc)
+m.mask_apply("mask_outlier")
+_, zero_loc = m.compute_saxs1d(method="temporal", cutoff=5.0, num=180, num_blocks=16)
+m.mask_evaluate("mask_outlier", zero_loc=zero_loc)
+m.mask_apply("mask_outlier")
+
 # q-phi partition
 m.compute_partition(mode="q-phi", dq_num=10, sq_num=100, dp_num=36, sp_num=360)
 m.save_partition("qmap.hdf")
 m.save_mask("mask.tif")
 ```
+
+`compute_adjacent_saxs1d(method=..., box_size=32)` does the same within adjacent
+boxes instead of q-rings, which needs no beam center.
 
 Geometry helpers available on the model: `add_polygon`, `add_circle`, `add_ellipse`,
 `add_rectangle`, `add_line` (all accept `mode="exclusive"` or `"inclusive"`).
@@ -217,6 +246,14 @@ pysimplemask-build-qmap scan.hdf \
 
 # Merge two existing qmap files
 pysimplemask-combine-qmaps file1.hdf file2.hdf output.hdf
+
+# Build a blemish from the bad pixels that recur in several scans of one detector.
+# Each scan is searched for hot, dead, flickering and stuck pixels; a pixel is bad
+# when it is an outlier in at least --min-votes scans (default 2) and in at least
+# --min-fraction (default 0.5) of the scans in which it counted photons at all.
+# Use scans of different samples: a Bragg spot recurs if the sample does.
+pysimplemask blemish scan_a.hdf scan_b.hdf scan_c.hdf -o blemish.tif
+pysimplemask blemish *.hdf -o blemish.tif --blemish old_blemish.tif --output-votes votes.tif
 
 # Generate a PDF or PNG summary report from an existing qmap file
 pysimplemask report qmap.hdf -o report.png
