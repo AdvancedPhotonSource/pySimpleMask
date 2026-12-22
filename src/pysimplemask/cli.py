@@ -146,6 +146,122 @@ def _add_build_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_blemish_args(parser: argparse.ArgumentParser) -> None:
+    """Add the build-blemish arguments to *parser*."""
+    parser.add_argument(
+        "datasets", nargs="+",
+        help="Raw scattering files of one detector (.hdf, .h5, .imm, .bin, .bix, …). "
+             "Use scans that differ in sample or detector position: what recurs "
+             "in all of them is taken for a bad pixel.",
+    )
+    parser.add_argument(
+        "-o", "--output", default="blemish.tif", metavar="FILE",
+        help="Output blemish TIFF (1 = good pixel, 0 = bad pixel).",
+    )
+    parser.add_argument(
+        "--output-votes", default=None, metavar="FILE",
+        help="Also write, as a TIFF, the number of scans in which each pixel "
+             "was an outlier.",
+    )
+
+    grp_load = parser.add_argument_group("data loading")
+    grp_load.add_argument(
+        "--beamline", default="APS_8IDI",
+        choices=["APS_8IDI", "APS_9IDD", "NativeFiles"],
+        help="Beamline reader.",
+    )
+    grp_load.add_argument(
+        "--begin-idx", type=int, default=0, metavar="N",
+        help="First frame index to include.",
+    )
+    grp_load.add_argument(
+        "--num-frames", type=int, default=0, metavar="N",
+        help="Frames to use from each scan. 0=all, -1=representative subset.",
+    )
+
+    grp_det = parser.add_argument_group("detection")
+    grp_det.add_argument(
+        "--cutoff", type=float, default=5.0, metavar="SIGMA",
+        help="Significance, in Gaussian sigmas, from which a pixel is an outlier.",
+    )
+    grp_det.add_argument(
+        "--box-size", type=int, default=32, metavar="N",
+        help="Side (px) of the adjacent boxes within which pixels are compared.",
+    )
+    grp_det.add_argument(
+        "--num-rings", type=int, default=180, metavar="N",
+        help="Also compare pixels within N q-rings around the beam center of "
+             "the metadata, which finds more near the beam. 0 to skip.",
+    )
+    grp_det.add_argument(
+        "--no-temporal", action="store_true",
+        help="Skip the temporal test (flickering, bursting and stuck pixels), "
+             "which reads the frames of each scan a second time.",
+    )
+    grp_det.add_argument(
+        "--num-blocks", type=int, default=16, metavar="N",
+        help="Blocks that the frames are cut in for the temporal test.",
+    )
+
+    grp_vote = parser.add_argument_group("voting")
+    grp_vote.add_argument(
+        "--min-votes", type=int, default=2, metavar="N",
+        help="Scans in which a pixel must be an outlier to be a bad pixel.",
+    )
+    grp_vote.add_argument(
+        "--min-fraction", type=float, default=0.5, metavar="F",
+        help="Share of the scans that have a say on a pixel (it was an outlier, "
+             "or it counted photons) in which it must be an outlier.",
+    )
+
+    grp_base = parser.add_argument_group("starting blemish")
+    grp_base.add_argument(
+        "--blemish", default=None, metavar="FILE",
+        help="Existing blemish (.tif or .h5) to start from, on top of the "
+             "detector default: its bad pixels are not searched and stay bad.",
+    )
+    grp_base.add_argument(
+        "--blemish-key", default="/qmap/mask", metavar="KEY",
+        help="HDF5 dataset path inside the blemish file.",
+    )
+
+    parser.add_argument(
+        "-v", "--verbose", action="store_true",
+        help="Enable DEBUG-level logging.",
+    )
+
+
+def _run_build_blemish(args) -> None:
+    """Execute the blemish build. Separated from argument parsing for testability."""
+    from pysimplemask.core.blemish import build_blemish, save_blemish
+
+    result = build_blemish(
+        args.datasets,
+        beamline=args.beamline,
+        begin_idx=args.begin_idx,
+        num_frames=args.num_frames,
+        cutoff=args.cutoff,
+        box_size=args.box_size,
+        num_rings=args.num_rings,
+        temporal=not args.no_temporal,
+        num_blocks=args.num_blocks,
+        min_votes=args.min_votes,
+        min_fraction=args.min_fraction,
+        blemish=args.blemish,
+        blemish_key=args.blemish_key,
+    )
+    blemish = result["blemish"]
+    save_blemish(args.output, blemish)
+    logging.info(
+        "Saved blemish: %s  (%d bad pixels, %d of them new)",
+        args.output, int(blemish.size - blemish.sum()), int(result["new_bad"].sum()),
+    )
+    if args.output_votes:
+        import tifffile
+        tifffile.imwrite(args.output_votes, result["bad_votes"], compression="LZW")
+        logging.info("Saved votes: %s", args.output_votes)
+
+
 # ---------------------------------------------------------------------------
 # Unified entry point  (pysimplemask)
 # ---------------------------------------------------------------------------
@@ -154,7 +270,7 @@ def _add_build_args(parser: argparse.ArgumentParser) -> None:
 def main() -> None:
     """Unified pysimplemask entry point.
 
-    Subcommands: gui (default), web, build, combine, report.
+    Subcommands: gui (default), web, build, combine, report, blemish.
     Running ``pysimplemask`` with no subcommand launches the GUI.
     ``pysimplemask --path PATH`` is a backward-compatible shortcut for
     ``pysimplemask gui --path PATH``.
@@ -267,6 +383,14 @@ def main() -> None:
         help="Enable DEBUG-level logging.",
     )
 
+    # ── blemish ───────────────────────────────────────────────────────────────
+    p_blemish = subparsers.add_parser(
+        "blemish",
+        help="Build a blemish from the bad pixels that recur in several scans.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    _add_blemish_args(p_blemish)
+
     args = parser.parse_args()
 
     # ── dispatch ──────────────────────────────────────────────────────────────
@@ -329,6 +453,19 @@ def main() -> None:
                 orientation=args.orientation,
             )
         except Exception as exc:
+            logging.error("%s", exc)
+            sys.exit(1)
+
+
+    elif args.subcommand == "blemish":
+        logging.basicConfig(
+            level=logging.DEBUG if args.verbose else logging.INFO,
+            format="%(asctime)s [%(levelname)s] %(message)s",
+            datefmt="%H:%M:%S",
+        )
+        try:
+            _run_build_blemish(args)
+        except (RuntimeError, ValueError) as exc:
             logging.error("%s", exc)
             sys.exit(1)
 
