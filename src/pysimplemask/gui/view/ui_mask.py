@@ -892,17 +892,15 @@ class Ui_SimpleMask(object):
 
         self.horizontalLayout_4.addWidget(self.label_param_info)
 
-        self.line_5 = QFrame(self.tab6)
-        self.line_5.setObjectName(u"line_5")
-        self.line_5.setFrameShape(QFrame.Shape.VLine)
-        self.line_5.setFrameShadow(QFrame.Shadow.Sunken)
 
-        self.horizontalLayout_4.addWidget(self.line_5)
+        self.gridLayout_28.addLayout(self.horizontalLayout_4, 0, 0, 1, 6)
 
+        self.horizontalLayout_param_range = QHBoxLayout()
+        self.horizontalLayout_param_range.setObjectName(u"horizontalLayout_param_range")
         self.label_7 = QLabel(self.tab6)
         self.label_7.setObjectName(u"label_7")
 
-        self.horizontalLayout_4.addWidget(self.label_7)
+        self.horizontalLayout_param_range.addWidget(self.label_7)
 
         self.doubleSpinBox_param_vbeg = QDoubleSpinBox(self.tab6)
         self.doubleSpinBox_param_vbeg.setObjectName(u"doubleSpinBox_param_vbeg")
@@ -911,12 +909,12 @@ class Ui_SimpleMask(object):
         self.doubleSpinBox_param_vbeg.setMaximum(99999.000000000000000)
         self.doubleSpinBox_param_vbeg.setValue(0.000000000000000)
 
-        self.horizontalLayout_4.addWidget(self.doubleSpinBox_param_vbeg)
+        self.horizontalLayout_param_range.addWidget(self.doubleSpinBox_param_vbeg)
 
         self.label_16 = QLabel(self.tab6)
         self.label_16.setObjectName(u"label_16")
 
-        self.horizontalLayout_4.addWidget(self.label_16)
+        self.horizontalLayout_param_range.addWidget(self.label_16)
 
         self.doubleSpinBox_param_vend = QDoubleSpinBox(self.tab6)
         self.doubleSpinBox_param_vend.setObjectName(u"doubleSpinBox_param_vend")
@@ -925,15 +923,17 @@ class Ui_SimpleMask(object):
         self.doubleSpinBox_param_vend.setMaximum(9999.000000000000000)
         self.doubleSpinBox_param_vend.setValue(0.004200000000000)
 
-        self.horizontalLayout_4.addWidget(self.doubleSpinBox_param_vend)
+        self.horizontalLayout_param_range.addWidget(self.doubleSpinBox_param_vend)
 
         self.label_21 = QLabel(self.tab6)
         self.label_21.setObjectName(u"label_21")
 
-        self.horizontalLayout_4.addWidget(self.label_21)
+        self.horizontalLayout_param_range.addWidget(self.label_21)
 
+        self.horizontalLayout_param_range.setStretch(1, 1)
+        self.horizontalLayout_param_range.setStretch(3, 1)
 
-        self.gridLayout_28.addLayout(self.horizontalLayout_4, 0, 0, 1, 6)
+        self.gridLayout_28.addLayout(self.horizontalLayout_param_range, 1, 0, 1, 6)
 
         self.label_42 = QLabel(self.tab6)
         self.label_42.setObjectName(u"label_42")
@@ -942,7 +942,7 @@ class Ui_SimpleMask(object):
         font.setBold(True)
         self.label_42.setFont(font)
 
-        self.gridLayout_28.addWidget(self.label_42, 1, 0, 1, 6)
+        self.gridLayout_28.addWidget(self.label_42, 2, 0, 1, 6)
 
         self.tableView = QTableView(self.tab6)
         self.tableView.setObjectName(u"tableView")
@@ -952,7 +952,7 @@ class Ui_SimpleMask(object):
         sizePolicy15.setHeightForWidth(self.tableView.sizePolicy().hasHeightForWidth())
         self.tableView.setSizePolicy(sizePolicy15)
 
-        self.gridLayout_28.addWidget(self.tableView, 2, 0, 1, 6)
+        self.gridLayout_28.addWidget(self.tableView, 3, 0, 1, 6)
 
         self.comboBox_param_logic = QComboBox(self.tab6)
         self.comboBox_param_logic.addItem("")
