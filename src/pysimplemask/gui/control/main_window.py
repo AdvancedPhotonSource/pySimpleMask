@@ -283,7 +283,6 @@ class SimpleMaskGUI(QMainWindow, Ui):
         )
         self.fname.textChanged.connect(self._update_selected_total_frames)
         self._on_frame_range_selected()  # sync the inputs with the initial selection
-        self.btn_plot.clicked.connect(self.plot)
         self.btn_compute_qpartition.clicked.connect(self.compute_partition)
 
         self.btn_select_raw.clicked.connect(self.select_raw)
@@ -322,6 +321,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.plot_log.stateChanged.connect(lambda _: self.plot())
         # the marker alone: the image is not drawn again for it
         self.plot_center.toggled.connect(self._draw_center)
+        # the colors alone, on any channel: the levels set on the histogram stay
+        self.plot_cmap.currentTextChanged.connect(self.mp1.set_colormap)
 
         # mask_list
         self.btn_mask_list_load.clicked.connect(self.mask_list_load)
@@ -693,7 +694,6 @@ class SimpleMaskGUI(QMainWindow, Ui):
         )
         self.plot_log.setToolTip("Use logarithmic color scale")
         self.plot_cmap.setToolTip("Colormap for intensity display")
-        self.btn_plot.setToolTip("Refresh the image display")
         self.infobar.setToolTip("Pixel coordinates and intensity value under the cursor")
 
         # ── Q-phi partition ───────────────────────────────────────────────────

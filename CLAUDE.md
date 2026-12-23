@@ -329,6 +329,12 @@ scattering geometry, else the scalars as before.
   of the beam center (`_draw_center`, canvas label `center`) is a white fill in a dark
   outline, and is drawn by the **Center** box itself (`toggled`) as well as by
   `plot()`, which also calls it on the frame channels, where it draws no image.
+- Every control of the image toolbar acts by itself; there is no Plot button (it was
+  the only way to apply a colormap, and did nothing on the frame channels). The
+  colormap box calls `mp1.set_colormap` (the colors alone: levels and zoom stay), the
+  Log scale box `plot()`. `plot()` sets the levels to the range of the image again:
+  what resets levels dragged on the histogram is now Log scale or another Target.
+  A new control there gets its own signal.
 - pyqtgraph is configured `imageAxisOrder="row-major"` (in `gui/view/widgets.py`); arrays
   are indexed (row=v=y, col=h=x). Centers come in two conventions — `vh` (row, col) and
   `xy` — converted via `get_center(mode=...)`. Mismatching these is a common bug source.

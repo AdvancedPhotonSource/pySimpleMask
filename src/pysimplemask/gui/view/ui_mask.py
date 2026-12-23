@@ -807,12 +807,12 @@ class Ui_SimpleMask:        # noqa: N801 — the name the controller imports
             "jet", "cool", "ocean", "prism", "coolwarm", "seismic", "gray",
             "viridis", "inferno", "plasma", "magma",
         ])
-        self.btn_plot = _button("Plot")
+        # no button to draw the image again: each of these acts by itself
         display = FlowLayout(spacing=8)
         for widget in (
             self.label_6, self.plot_index, rule(vertical=True),
             self.plot_center, self.checkBox_showxy, self.plot_log, rule(vertical=True),
-            self.label_45, self.plot_cmap, self.btn_plot,
+            self.label_45, self.plot_cmap,
         ):
             display.addWidget(widget)
 

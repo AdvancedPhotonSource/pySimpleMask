@@ -13,7 +13,7 @@ import pyqtgraph as pg
 import pytest
 import tifffile
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
 
 from pysimplemask.core.mask import MaskAssemble
 from pysimplemask.core.reader.base_reader import DISPLAY_FIELD, FileReader
@@ -1747,6 +1747,56 @@ def test_center_marker_is_seen_on_a_dark_and_on_a_light_image(qapp, tmp_path):
 
     assert own.opts["brush"].color().lightness() > 230
     assert own.opts["pen"].color().lightness() < 60
+
+
+def _shown_colors(gui):
+    """The colors the image is drawn in: a few points of the histogram's gradient."""
+    return gui.mp1.ui.histogram.gradient.colorMap().getLookupTable(nPts=9).tolist()
+
+
+def _colors_of(name):
+    return pg.colormap.getFromMatplotlib(name).getLookupTable(nPts=9).tolist()
+
+
+def test_colormap_box_recolors_the_image_at_once(qapp, tmp_path):
+    """The box was read only when the image was drawn again, by the Plot
+    button; and never on a frame channel, where Plot drew nothing."""
+    frames = np.arange(3 * 20 * 24, dtype=np.uint16).reshape(3, 20, 24)
+    gui = _load_gui(tmp_path, frames)
+    gui.plot()
+    assert _shown_colors(gui) == _colors_of("jet")
+
+    gui.mp1.setLevels(2.0, 5.0)                 # as dragged on the histogram
+    gui.plot_cmap.setCurrentText("gray")
+
+    assert _shown_colors(gui) == _colors_of("gray")
+    assert gui.mp1.getLevels() == pytest.approx((2.0, 5.0))     # only the colors change
+
+    gui.plot_index.setCurrentIndex(_RAWDATA_IDX)
+    gui.plot_cmap.setCurrentText("viridis")
+    assert _shown_colors(gui) == _colors_of("viridis")
+    # and the image keeps them when it is drawn again
+    gui.plot_index.setCurrentIndex(_plot_index("scattering"))
+    gui.plot()
+    assert _shown_colors(gui) == _colors_of("viridis")
+
+
+def test_colormap_box_without_an_image_keeps_the_choice(qapp, tmp_path):
+    gui = SimpleMaskGUI()
+
+    gui.plot_cmap.setCurrentText("magma")
+
+    assert _shown_colors(gui) == _colors_of("magma")
+
+
+def test_there_is_no_plot_button(qapp):
+    """Every control of the toolbar acts by itself: there is nothing left for
+    a button that draws the image again."""
+    gui = SimpleMaskGUI()
+
+    assert not hasattr(gui, "btn_plot")
+    texts = {b.text() for b in gui.groupBox_4.findChildren(QPushButton)}
+    assert "Plot" not in texts
 
 
 def _maskfile_center_marker(gui):
