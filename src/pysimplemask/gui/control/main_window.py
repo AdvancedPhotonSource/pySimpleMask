@@ -194,6 +194,15 @@ _OUTLIER_CURVE_COLORS = {
 # canvas label of the × that Evaluate puts at the beam center of the mask file
 _MASKFILE_CENTER_KEY = "center_maskfile"
 
+# The + at the beam center of the image (canvas label "center"). It is on the
+# data, not on the surface of the app: a light fill in a dark outline is seen on
+# the dark and on the bright end of every colormap, and in a gap of the detector.
+# pyqtgraph's default is the color of the text of the plots, dark in this theme.
+_CENTER_KEY = "center"
+_CENTER_MARKER_FILL = "#ffffff"
+_CENTER_MARKER_EDGE = "#14161a"
+_CENTER_MARKER_SIZE = 17
+
 _APPLY_TIP_READY = "Apply the evaluated mask for the currently active tab into the working mask"
 _APPLY_TIP_DISABLED = "Evaluate a mask first — Apply will become available after Evaluate"
 
@@ -311,6 +320,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.checkBox_showxy.setChecked(True)
         self.plot_log.setChecked(True)   # log scale on by default
         self.plot_log.stateChanged.connect(lambda _: self.plot())
+        # the marker alone: the image is not drawn again for it
+        self.plot_center.toggled.connect(self._draw_center)
 
         # mask_list
         self.btn_mask_list_load.clicked.connect(self.mask_list_load)
@@ -1890,7 +1901,6 @@ class SimpleMaskGUI(QMainWindow, Ui):
         if not self.is_ready():
             return
         cmap = self.plot_cmap.currentText()
-        plot_center = self.plot_center.isChecked()
 
         # Refresh scattering channels to match the current log/linear selection.
         mode = "log" if self.plot_log.isChecked() else "linear"
@@ -1910,7 +1920,10 @@ class SimpleMaskGUI(QMainWindow, Ui):
 
         idx = self.plot_index.currentIndex()
         if idx in _RAW_PLOT_INDICES:
-            return   # rawdata handled separately; nothing to show until user selects a frame
+            # the frames are shown by the frame browser, which leaves the marker
+            # alone: it is moved here, to a center that may be a new one
+            self._draw_center()
+            return
         channel = idx - _CHANNEL_OFFSET
         self.mp1.clear()
         self.mp1.setImage(self.sm.dset.data_display[channel])
@@ -1919,16 +1932,29 @@ class SimpleMaskGUI(QMainWindow, Ui):
 
         if saved_range is not None:
             vb.setRange(xRange=saved_range[0], yRange=saved_range[1], padding=0)
-        if plot_center:
-            center = self.sm.get_center(mode="vh")
-            row, col = center[0], center[1]
-            # Only draw if the center is within ±1 image dimension of the canvas.
-            if self._near_canvas(row, col):
-                t = pg.ScatterPlotItem()
-                t.addPoints(x=[col], y=[row], symbol="+", size=15)
-                self.mp1.add_item(t, label="center")
-        # mp1.clear() above took the × of the mask file's center off as well
+        # mp1.clear() above took the + of the beam center off, and the × of the
+        # mask file's center as well
+        self._draw_center()
         self._draw_maskfile_center()
+
+    def _draw_center(self, *_args) -> None:
+        """Put the + at the beam center of the image, or take it off: what the
+        Center box asks for. Called by the box itself too, so that it acts at
+        once and not only when the image is drawn again."""
+        self.mp1.remove_item(_CENTER_KEY)
+        if not self.plot_center.isChecked() or not self.sm.is_ready():
+            return
+        row, col = self.sm.get_center(mode="vh")[:2]
+        # Only draw if the center is within ±1 image dimension of the canvas.
+        if not self._near_canvas(row, col):
+            return
+        t = pg.ScatterPlotItem()
+        t.addPoints(
+            x=[col], y=[row], symbol="+", size=_CENTER_MARKER_SIZE,
+            pen=pg.mkPen(_CENTER_MARKER_EDGE, width=1),
+            brush=pg.mkBrush(_CENTER_MARKER_FILL),
+        )
+        self.mp1.add_item(t, label=_CENTER_KEY)
 
     def _on_selector_type_changed(self, sl_type):
         self.spinBox_num_edges.setEnabled(sl_type == "Polygon")

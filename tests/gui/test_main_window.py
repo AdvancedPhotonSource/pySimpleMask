@@ -1684,6 +1684,71 @@ def test_applying_the_mask_of_a_qmap_loads_its_metadata(qapp, tmp_path):
     assert "swing_angle_horizontal" in message
 
 
+def test_center_box_shows_and_hides_the_marker_at_once(qapp, tmp_path):
+    """The box was read only when the image was drawn again: ticking or
+    unticking it changed nothing until Plot was pressed."""
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot_center.setChecked(True)
+    gui.update_parameters(new_center_vh=(5.0, 6.0))
+    assert "center" in gui.mp1.roi
+
+    gui.plot_center.setChecked(False)
+    assert "center" not in gui.mp1.roi
+
+    gui.plot_center.setChecked(True)
+    own = gui.mp1.roi["center"]
+    assert own.scene() is not None
+    assert tuple(float(v[0]) for v in own.getData()) == (6.0, 5.0)
+
+    # unticked, it stays off when the image is drawn again
+    gui.plot_center.setChecked(False)
+    gui.plot()
+    assert "center" not in gui.mp1.roi
+    # and it is on any channel, as before
+    gui.plot_center.setChecked(True)
+    gui.plot_index.setCurrentIndex(_plot_index("mask"))
+    assert "center" in gui.mp1.roi
+
+
+def test_center_marker_follows_the_center_on_a_frame_channel(qapp, tmp_path):
+    """plot() leaves the frame channels to the frame browser and returned
+    before the marker: a center set there left the + where the old one was."""
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot_center.setChecked(True)
+    gui.update_parameters(new_center_vh=(5.0, 6.0))
+    gui.plot_index.setCurrentIndex(_RAWDATA_IDX)
+    assert tuple(float(v[0]) for v in gui.mp1.roi["center"].getData()) == (6.0, 5.0)
+
+    gui.update_parameters(new_center_vh=(9.0, 11.0))
+
+    assert tuple(float(v[0]) for v in gui.mp1.roi["center"].getData()) == (11.0, 9.0)
+    gui.plot_center.setChecked(False)
+    assert "center" not in gui.mp1.roi
+
+
+def test_center_box_without_an_image_does_nothing(qapp):
+    gui = SimpleMaskGUI()
+
+    gui.plot_center.setChecked(False)
+    gui.plot_center.setChecked(True)
+
+    assert "center" not in gui.mp1.roi
+
+
+def test_center_marker_is_seen_on_a_dark_and_on_a_light_image(qapp, tmp_path):
+    """Left to pyqtgraph's default, the + takes the color of the text of the
+    plots, which the theme makes dark: on a dark image it was not seen. It has
+    its own colors: a light fill in a dark outline."""
+    gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
+    gui.plot_center.setChecked(True)
+    gui.update_parameters(new_center_vh=(5.0, 6.0))
+
+    own = gui.mp1.roi["center"]
+
+    assert own.opts["brush"].color().lightness() > 230
+    assert own.opts["pen"].color().lightness() < 60
+
+
 def _maskfile_center_marker(gui):
     """(x, y, symbol) of the × at the beam center of the mask file; None if
     there is none on the canvas."""

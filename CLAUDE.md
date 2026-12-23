@@ -324,6 +324,11 @@ scattering geometry, else the scalars as before.
 
 - Keep `core/` Qt-free: never import PySide6/pyqtgraph there. The headless test
   (`tests/core/test_model_headless.py`) fails if `import pysimplemask` pulls in Qt.
+- Overlays on the image are not themed: a marker left to pyqtgraph's defaults takes
+  the color of the plots' text, dark in this theme and lost on a dark image. The `+`
+  of the beam center (`_draw_center`, canvas label `center`) is a white fill in a dark
+  outline, and is drawn by the **Center** box itself (`toggled`) as well as by
+  `plot()`, which also calls it on the frame channels, where it draws no image.
 - pyqtgraph is configured `imageAxisOrder="row-major"` (in `gui/view/widgets.py`); arrays
   are indexed (row=v=y, col=h=x). Centers come in two conventions — `vh` (row, col) and
   `xy` — converted via `get_center(mode=...)`. Mismatching these is a common bug source.
