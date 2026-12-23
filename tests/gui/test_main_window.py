@@ -2763,3 +2763,71 @@ def test_launch_without_path_selects_nothing_in_the_cwd(qapp, tmp_path, monkeypa
 
     assert gui.work_dir == str(tmp_path)
     assert gui.fname.text() == ""
+
+
+def _gui_with_settings_in(qapp, monkeypatch, config_file):
+    """A window whose saved settings are those of ``config_file``, not the user's."""
+    import pysimplemask.gui.control.main_window as mw
+
+    monkeypatch.setattr(mw, "CONFIG_FILE", config_file)
+    gui = SimpleMaskGUI()
+    qapp.processEvents()
+    return gui
+
+
+def _drag_left_column_to(qapp, gui, width):
+    """Drag the handle between the left column and the canvas, as the mouse does."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    handle = gui.splitter_2.handle(1)
+    grip = handle.rect().center()
+    target = QPoint(width - handle.x() + grip.x(), grip.y())
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, grip)
+    QTest.mouseMove(handle, target)
+    qapp.processEvents()
+    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, target)
+    qapp.processEvents()
+    return gui.splitter_2.sizes()[0]
+
+
+def test_left_column_starts_as_wide_as_its_widgets_need(qapp, tmp_path, monkeypatch):
+    gui = _gui_with_settings_in(qapp, monkeypatch, tmp_path / "config.json")
+    area = gui.scrollArea_left
+
+    assert gui.splitter_2.sizes()[0] == area.widget().minimumSizeHint().width()
+    assert not area.horizontalScrollBar().isVisible()
+
+
+def test_left_column_can_be_dragged_narrower_than_its_widgets(
+    qapp, tmp_path, monkeypatch
+):
+    """It used to resist at the width of its widest line, then collapse to zero."""
+    gui = _gui_with_settings_in(qapp, monkeypatch, tmp_path / "config.json")
+    area = gui.scrollArea_left
+    need = area.widget().minimumSizeHint().width()
+
+    # narrower than the widgets: the column follows the handle and scrolls
+    for width in (need - 40, need // 2, need // 4):
+        assert _drag_left_column_to(qapp, gui, width) == width
+        assert area.horizontalScrollBar().isVisible()
+        assert area.widget().width() == need
+
+    # at the far left it stays, where it used to collapse
+    assert _drag_left_column_to(qapp, gui, 0) > 0
+
+    assert _drag_left_column_to(qapp, gui, need + 50) == need + 50
+    assert not area.horizontalScrollBar().isVisible()
+
+
+def test_saved_width_of_the_left_column_is_restored(qapp, tmp_path, monkeypatch):
+    """A column that was left narrow is not widened to fit at the next start."""
+    config_file = tmp_path / "config.json"
+    gui = _gui_with_settings_in(qapp, monkeypatch, config_file)
+    narrow = gui.scrollArea_left.widget().minimumSizeHint().width() // 2
+    assert _drag_left_column_to(qapp, gui, narrow) == narrow
+    gui.save_load_settings(mode="save")
+
+    gui = _gui_with_settings_in(qapp, monkeypatch, config_file)
+
+    assert gui.splitter_2.sizes()[0] == narrow

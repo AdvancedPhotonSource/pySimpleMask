@@ -199,6 +199,14 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
 - `control/main_window.py` — `SimpleMaskGUI(QMainWindow, Ui)`: wires widgets to
   `SimpleMaskModel`, renders `dset.data_display`, handles mouse/ROI input. GUI settings
   persist to `~/.pysimplemask/config.json`. `gui/app.py::main_gui()` is the entry point.
+- The left column (Input / Mask / Partition / Output, the vertical `splitter`) is in
+  `scrollArea_left`, pane 0 of the horizontal `splitter_2` and not collapsible. A
+  splitter never makes a pane narrower than its widest line of widgets and collapses
+  it when dragged further; in the scroll area the column follows the handle and
+  scrolls. With no saved splitter state, `_fit_left_column` (after `show()`, when the
+  size hints are final) gives the column the width its widgets need, since the size
+  hint of a scroll area is capped by Qt. That width is set by the widest line in the
+  column (now the BeamCenter buttons): a line added there should wrap, not widen it.
 
 To add a beamline: add a branch in `core/reader/__init__.get_reader` plus a `FileReader`
 subclass under `core/reader/beamlines/`.

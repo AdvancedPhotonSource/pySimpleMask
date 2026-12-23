@@ -49,7 +49,16 @@ class Ui_SimpleMask(object):
         self.splitter_2 = QSplitter(self.centralwidget)
         self.splitter_2.setObjectName(u"splitter_2")
         self.splitter_2.setOrientation(Qt.Orientation.Horizontal)
-        self.splitter = QSplitter(self.splitter_2)
+        self.scrollArea_left = QScrollArea(self.splitter_2)
+        self.scrollArea_left.setObjectName(u"scrollArea_left")
+        self.scrollArea_left.setFrameShape(QFrame.Shape.NoFrame)
+        self.scrollArea_left.setWidgetResizable(True)
+        self.scrollAreaWidgetContents_left = QWidget()
+        self.scrollAreaWidgetContents_left.setObjectName(u"scrollAreaWidgetContents_left")
+        self.verticalLayout_left = QVBoxLayout(self.scrollAreaWidgetContents_left)
+        self.verticalLayout_left.setObjectName(u"verticalLayout_left")
+        self.verticalLayout_left.setContentsMargins(0, 0, 0, 0)
+        self.splitter = QSplitter(self.scrollAreaWidgetContents_left)
         self.splitter.setObjectName(u"splitter")
         self.splitter.setOrientation(Qt.Orientation.Vertical)
         self.groupBox = QGroupBox(self.splitter)
@@ -93,21 +102,26 @@ class Ui_SimpleMask(object):
 
         self.horizontalLayout.addWidget(self.comboBox_frame_range)
 
+
+        self.gridLayout_2.addLayout(self.horizontalLayout, 1, 0, 1, 2)
+
+        self.horizontalLayout_frames = QHBoxLayout()
+        self.horizontalLayout_frames.setObjectName(u"horizontalLayout_frames")
         self.label_begin_idx = QLabel(self.groupBox)
         self.label_begin_idx.setObjectName(u"label_begin_idx")
 
-        self.horizontalLayout.addWidget(self.label_begin_idx)
+        self.horizontalLayout_frames.addWidget(self.label_begin_idx)
 
         self.spinBox_begin_idx = QSpinBox(self.groupBox)
         self.spinBox_begin_idx.setObjectName(u"spinBox_begin_idx")
         self.spinBox_begin_idx.setMaximum(99999)
 
-        self.horizontalLayout.addWidget(self.spinBox_begin_idx)
+        self.horizontalLayout_frames.addWidget(self.spinBox_begin_idx)
 
         self.label_num_frames = QLabel(self.groupBox)
         self.label_num_frames.setObjectName(u"label_num_frames")
 
-        self.horizontalLayout.addWidget(self.label_num_frames)
+        self.horizontalLayout_frames.addWidget(self.label_num_frames)
 
         self.spinBox_num_frames = QSpinBox(self.groupBox)
         self.spinBox_num_frames.setObjectName(u"spinBox_num_frames")
@@ -115,15 +129,15 @@ class Ui_SimpleMask(object):
         self.spinBox_num_frames.setSingleStep(100)
         self.spinBox_num_frames.setValue(1000)
 
-        self.horizontalLayout.addWidget(self.spinBox_num_frames)
+        self.horizontalLayout_frames.addWidget(self.spinBox_num_frames)
 
         self.btn_load = QPushButton(self.groupBox)
         self.btn_load.setObjectName(u"btn_load")
 
-        self.horizontalLayout.addWidget(self.btn_load)
+        self.horizontalLayout_frames.addWidget(self.btn_load)
 
 
-        self.gridLayout_2.addLayout(self.horizontalLayout, 1, 0, 1, 2)
+        self.gridLayout_2.addLayout(self.horizontalLayout_frames, 2, 0, 1, 2)
 
         self.groupBox_15 = QGroupBox(self.groupBox)
         self.groupBox_15.setObjectName(u"groupBox_15")
@@ -191,7 +205,7 @@ class Ui_SimpleMask(object):
         self.gridLayout_10.addWidget(self.scrollArea, 0, 0, 1, 1)
 
 
-        self.gridLayout_2.addWidget(self.groupBox_15, 2, 0, 1, 2)
+        self.gridLayout_2.addWidget(self.groupBox_15, 3, 0, 1, 2)
 
         self.horizontalLayout_2 = QHBoxLayout()
         self.horizontalLayout_2.setObjectName(u"horizontalLayout_2")
@@ -1045,7 +1059,7 @@ class Ui_SimpleMask(object):
         self.partition_style.addItem("")
         self.partition_style.setObjectName(u"partition_style")
 
-        self.gridLayout_6.addWidget(self.partition_style, 0, 8, 1, 1)
+        self.gridLayout_6.addWidget(self.partition_style, 0, 6, 1, 1)
 
         self.label_10 = QLabel(self.tab_9)
         self.label_10.setObjectName(u"label_10")
@@ -1055,12 +1069,12 @@ class Ui_SimpleMask(object):
         self.label_20 = QLabel(self.tab_9)
         self.label_20.setObjectName(u"label_20")
 
-        self.gridLayout_6.addWidget(self.label_20, 0, 7, 1, 1)
+        self.gridLayout_6.addWidget(self.label_20, 0, 5, 1, 1)
 
         self.label_12 = QLabel(self.tab_9)
         self.label_12.setObjectName(u"label_12")
 
-        self.gridLayout_6.addWidget(self.label_12, 1, 1, 3, 1)
+        self.gridLayout_6.addWidget(self.label_12, 1, 1, 1, 1)
 
         self.sb_spnum = QSpinBox(self.tab_9)
         self.sb_spnum.setObjectName(u"sb_spnum")
@@ -1068,12 +1082,12 @@ class Ui_SimpleMask(object):
         self.sb_spnum.setMaximum(9999)
         self.sb_spnum.setValue(1)
 
-        self.gridLayout_6.addWidget(self.sb_spnum, 1, 2, 3, 1)
+        self.gridLayout_6.addWidget(self.sb_spnum, 1, 2, 1, 1)
 
         self.label_13 = QLabel(self.tab_9)
         self.label_13.setObjectName(u"label_13")
 
-        self.gridLayout_6.addWidget(self.label_13, 1, 3, 3, 1)
+        self.gridLayout_6.addWidget(self.label_13, 1, 3, 1, 1)
 
         self.sb_dpnum = QSpinBox(self.tab_9)
         self.sb_dpnum.setObjectName(u"sb_dpnum")
@@ -1081,31 +1095,31 @@ class Ui_SimpleMask(object):
         self.sb_dpnum.setMaximum(999)
         self.sb_dpnum.setValue(1)
 
-        self.gridLayout_6.addWidget(self.sb_dpnum, 1, 4, 3, 1)
+        self.gridLayout_6.addWidget(self.sb_dpnum, 1, 4, 1, 1)
 
         self.label_43 = QLabel(self.tab_9)
         self.label_43.setObjectName(u"label_43")
 
-        self.gridLayout_6.addWidget(self.label_43, 1, 5, 3, 1)
+        self.gridLayout_6.addWidget(self.label_43, 2, 1, 1, 1)
 
         self.doubleSpinBox_phi_offset = QDoubleSpinBox(self.tab_9)
         self.doubleSpinBox_phi_offset.setObjectName(u"doubleSpinBox_phi_offset")
         self.doubleSpinBox_phi_offset.setMinimum(-180.000000000000000)
         self.doubleSpinBox_phi_offset.setMaximum(180.000000000000000)
 
-        self.gridLayout_6.addWidget(self.doubleSpinBox_phi_offset, 1, 6, 3, 1)
+        self.gridLayout_6.addWidget(self.doubleSpinBox_phi_offset, 2, 2, 1, 1)
 
         self.label_41 = QLabel(self.tab_9)
         self.label_41.setObjectName(u"label_41")
 
-        self.gridLayout_6.addWidget(self.label_41, 1, 7, 3, 1)
+        self.gridLayout_6.addWidget(self.label_41, 2, 3, 1, 1)
 
         self.spinBox_symmetry_fold = QSpinBox(self.tab_9)
         self.spinBox_symmetry_fold.setObjectName(u"spinBox_symmetry_fold")
         self.spinBox_symmetry_fold.setMinimum(1)
         self.spinBox_symmetry_fold.setMaximum(12)
 
-        self.gridLayout_6.addWidget(self.spinBox_symmetry_fold, 1, 8, 3, 1)
+        self.gridLayout_6.addWidget(self.spinBox_symmetry_fold, 2, 4, 1, 1)
 
 
         self.gridLayout_32.addLayout(self.gridLayout_6, 0, 0, 1, 1)
@@ -1375,7 +1389,11 @@ class Ui_SimpleMask(object):
         self.verticalLayout.addWidget(self.groupBox_6)
 
         self.splitter.addWidget(self.layoutWidget)
-        self.splitter_2.addWidget(self.splitter)
+
+        self.verticalLayout_left.addWidget(self.splitter)
+
+        self.scrollArea_left.setWidget(self.scrollAreaWidgetContents_left)
+        self.splitter_2.addWidget(self.scrollArea_left)
         self.groupBox_5 = QGroupBox(self.splitter_2)
         self.groupBox_5.setObjectName(u"groupBox_5")
         sizePolicy18 = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
@@ -1728,7 +1746,7 @@ class Ui_SimpleMask(object):
         self.label_20.setText(QCoreApplication.translate("SimpleMask", u"q-style:", None))
         self.label_12.setText(QCoreApplication.translate("SimpleMask", u"static phi num:", None))
         self.label_13.setText(QCoreApplication.translate("SimpleMask", u"dynamic phi num:", None))
-        self.label_43.setText(QCoreApplication.translate("SimpleMask", u"offset (deg):", None))
+        self.label_43.setText(QCoreApplication.translate("SimpleMask", u"phi offset (deg):", None))
         self.label_41.setText(QCoreApplication.translate("SimpleMask", u"symmetry", None))
         self.tabWidget.setTabText(self.tabWidget.indexOf(self.tab_9), QCoreApplication.translate("SimpleMask", u"q-phi", None))
         self.label_38.setText(QCoreApplication.translate("SimpleMask", u"static y:", None))

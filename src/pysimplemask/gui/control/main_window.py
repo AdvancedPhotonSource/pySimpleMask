@@ -211,6 +211,12 @@ class SimpleMaskGUI(QMainWindow, Ui):
 
         self.setupUi(self)
         self.setWindowTitle(f"pySimpleMask {__version__}")
+        # The left column is in a scroll area (scrollArea_left), so the splitter
+        # can make it narrower than its widest line of widgets; it then scrolls.
+        # Not collapsible: a drag below its minimum would snap it to zero width.
+        self.splitter_2.setCollapsible(
+            self.splitter_2.indexOf(self.scrollArea_left), False
+        )
 
         # Frame controls are disabled until a rawdata channel is active
         self._raw_total_frames = 0   # set by load() for frame-average range calculation
@@ -408,14 +414,34 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.comboBox_partition_mapname1.currentIndexChanged.connect(
             self.update_partition_mapname
         )
+        # the saved settings give the width of the left column, if there are any
+        self._left_column_restored = False
         self.save_load_settings(mode="load")
         self._setup_tooltips()
         self.show()
+        if not self._left_column_restored:
+            self._fit_left_column()
         if self._launch_file is not None:
             # from the event loop, so the window comes up before the load
             QTimer.singleShot(0, self._load_launch_file)
         elif launch_dir is not None:
             self._offer_dataset_of(launch_dir)
+
+    def _fit_left_column(self) -> None:
+        """Make the left column as wide as its widgets need; the canvas gets the rest.
+
+        Left to the splitter, the column would start at the size hint of its
+        scroll area, which Qt caps (36 x 24 lines of text): too narrow, and so
+        with a scrollbar. Only after show() are the hints of the widgets final.
+        """
+        area = self.scrollArea_left
+        need = area.widget().minimumSizeHint()
+        width = need.width() + 2 * area.frameWidth()
+        if need.height() > area.viewport().height():
+            # a window too short for the column brings the vertical scrollbar
+            width += area.verticalScrollBar().sizeHint().width()
+        total = sum(self.splitter_2.sizes())
+        self.splitter_2.setSizes([width, total - width])
 
     def _setup_tooltips(self):
         # ── Input file & data loading ─────────────────────────────────────────
@@ -2385,6 +2411,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
                         self.splitter_2.restoreState(
                             QByteArray.fromBase64(value.encode())
                         )
+                        self._left_column_restored = True
                     elif isinstance(widget, QLineEdit):
                         widget.setText(value)
                     elif isinstance(widget, QRadioButton):
