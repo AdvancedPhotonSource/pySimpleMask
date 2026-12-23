@@ -4,6 +4,8 @@ import pyqtgraph as pg
 import numpy as np
 from PySide6 import QtCore
 
+from pysimplemask.gui.view import theme
+
 # Images are indexed (row, col); match pyqtgraph's display orientation.
 pg.setConfigOptions(imageAxisOrder="row-major")
 
@@ -26,10 +28,14 @@ class ImageViewROI(pg.ImageView):
         self.removeItem(self.roi)
         self.roi = {}
         self.roi_idx = 0
+        # the ROI and Menu buttons of pg.ImageView have no use here
         self.ui.roiBtn.setDisabled(True)
         self.ui.menuBtn.setDisabled(True)
-        self.ui.graphicsView.setBackground("w")
-        self.ui.histogram.setBackground("w")
+        self.ui.roiBtn.hide()
+        self.ui.menuBtn.hide()
+        self.ui.graphicsView.setBackground(theme.TOKENS.surface)
+        self.ui.histogram.setBackground(theme.TOKENS.surface)
+        theme.style_image_histogram(self.ui.histogram.item)
         # Hide the ROI/time-series plot panel — it was only used when the
         # ImageView held a 3D stack with a time axis.  Now we feed 2D slices
         # directly, so the panel is empty and wastes vertical space.

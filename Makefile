@@ -1,11 +1,9 @@
 PY ?= /local/MQICHU/envs/l2606_simplemask_refact/bin/python
 
-.PHONY: ui test lint
+.PHONY: test lint
 
-# Regenerate the Qt UI module from the Designer .ui source (adds the license header).
-# Also runnable without make: python src/pysimplemask/gui/view/compile_ui.py
-ui:
-	$(PY) src/pysimplemask/gui/view/compile_ui.py
+# There is no `ui` target: src/pysimplemask/gui/view/ui_mask.py is written by
+# hand and is the source of the layout. mask.ui beside it is a backup.
 
 test:
 	$(PY) -m pytest tests -q

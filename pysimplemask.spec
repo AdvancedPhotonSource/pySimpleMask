@@ -24,10 +24,11 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[
-        # .ui file (Qt Designer source, kept for reference)
+        # .ui file (a backup of the layout; the app does not read it)
         (str(repo_root / 'src' / 'pysimplemask' / 'gui' / 'view' / 'mask.ui'),
          'pysimplemask/gui/view'),
-        # SVG logo
+        # the logo, and what the theme loads: the Inter font and the SVG
+        # marks of the style sheet (check, radio, chevrons)
         (str(repo_root / 'src' / 'pysimplemask' / 'resources'),
          'pysimplemask/resources'),
     ],
@@ -72,7 +73,10 @@ a = Analysis(
         'pysimplemask.gui.view',
         'pysimplemask.gui.view.ui_mask',
         'pysimplemask.gui.view.widgets',
-        'pysimplemask.gui.view.compile_ui',
+        'pysimplemask.gui.view.theme',
+        'pysimplemask.gui.view.kit',
+        # the style sheet draws SVG marks: Qt's svg image plugin needs QtSvg
+        'PySide6.QtSvg',
         # pysimplemask.cli is left out on purpose: the entrypoint starts
         # main_gui directly, and cli.py imports the web app.
     ],

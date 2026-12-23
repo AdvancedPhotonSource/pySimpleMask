@@ -44,11 +44,17 @@ from pysimplemask.gui.model.table_model import (
     DrawGroupTableModel,
     XmapConstraintsTableModel,
 )
+from pysimplemask.gui.view import theme
+from pysimplemask.gui.view.kit import set_primary
 from pysimplemask.gui.view.ui_mask import Ui_SimpleMask as Ui
 from pysimplemask.gui.view.widgets import OUTLIER_ROI_KEY
 
 HOME_DIR = Path.home()
 CONFIG_FILE = HOME_DIR / ".pysimplemask" / "config.json"
+# The saved sizes of the splitters belong to one arrangement of the window:
+# raise this when the panes change, and sizes saved before are left aside
+# (the window then starts with the sizes that fit its widgets).
+_LAYOUT_VERSION = 2
 
 # plot_index lists the raw frames first ("rawdata", then "rawdata * mask"),
 # then data_display's channels in order: DISPLAY_FIELD, then the qmap keys
@@ -69,7 +75,7 @@ _BINARY_PLOT_INDICES = (_plot_index("mask"), _plot_index("preview"))   # shown o
 
 
 class _MaskTab(IntEnum):
-    """MaskWidget tab positions, in mask.ui order."""
+    """MaskWidget tab positions, in the order view/ui_mask.py adds them."""
 
     FILES = 0
     DRAW = 1
@@ -177,6 +183,14 @@ def _find_hdf_datasets_matching_shape(fname, target_shape, max_depth=5):
 # colors of the preview of the selected mask file: masked, kept
 _MASKFILE_PREVIEW_LUT = np.array([[215, 40, 40], [215, 215, 215]], dtype=np.uint8)
 
+# curves of the Outlier tab's plot: what a group of pixels looks like, the
+# limit above which a pixel is an outlier, and the brightest pixel of the group
+_OUTLIER_CURVE_COLORS = {
+    "reference": theme.SERIES[2],   # green
+    "cutoff": theme.SERIES[0],      # blue
+    "maximum": theme.SERIES[7],     # red
+}
+
 # canvas label of the × that Evaluate puts at the beam center of the mask file
 _MASKFILE_CENTER_KEY = "center_maskfile"
 
@@ -209,6 +223,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
     def __init__(self, path=None):
         super(SimpleMaskGUI, self).__init__()
 
+        # the look of the app, before any widget is made (once per application)
+        theme.apply_theme()
         self.setupUi(self)
         self.setWindowTitle(f"pySimpleMask {__version__}")
         # The left column is in a scroll area (scrollArea_left), so the splitter
@@ -339,8 +355,6 @@ class SimpleMaskGUI(QMainWindow, Ui):
         )
 
         # outlier
-
-        self.mask_outlier_hdl.setBackground((255, 255, 255))
         self.btn_outlier_roi.clicked.connect(self.toggle_outlier_roi)
         self.mp1.sigRoiRemoved.connect(self._on_canvas_roi_removed)
         self.comboBox_outlier_target.currentIndexChanged.connect(
@@ -404,7 +418,10 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.MaskWidget.setCurrentIndex(_MaskTab.FILES)
         header = self.tableView.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Stretch)
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        # group-index, logic and unit hold a word: the room goes to the name of
+        # the map and to the two values, which were cut short
+        for column in (0, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         self.tabWidget.setCurrentIndex(0)
         self._update_groupindex_checkbox_enabled()
 
@@ -917,12 +934,12 @@ class SimpleMaskGUI(QMainWindow, Ui):
     def _on_outlier_target_changed(self):
         target = self.comboBox_outlier_target.currentText()
         if target == "CircularRings":
-            self.label_outlier_target_info.setText("num. circular ROI:")
+            self.label_outlier_target_info.setText("Rings")
             self.outlier_num_roi.setValue(180)
             # The region rectangle only applies to AdjacentPixels; drop a stale one.
             self._remove_outlier_roi()
         elif target == "AdjacentPixels":
-            self.label_outlier_target_info.setText("adjacent box size (pixel):")
+            self.label_outlier_target_info.setText("Box size (px)")
             self.outlier_num_roi.setValue(32)
         self._sync_outlier_roi_button()
 
@@ -1104,27 +1121,30 @@ class SimpleMaskGUI(QMainWindow, Ui):
 
             self.mask_outlier_hdl.clear()
             p = self.mask_outlier_hdl
-            p.addLegend()
+            theme.legend_above(p.getPlotItem())     # the plot is small: not on the curves
             p.plot(
                 saxs1d[0],
                 saxs1d[1],
                 name="median" if temporal else "average_ref",
-                pen=pg.mkPen(color="g", width=2),
+                pen=theme.pen(_OUTLIER_CURVE_COLORS["reference"], 2),
             )
             # p.plot(saxs1d[0], saxs1d[4], name='average_raw',
             #        pen=pg.mkPen(color='m', width=2))
             p.plot(
-                saxs1d[0], saxs1d[2], name="cutoff", pen=pg.mkPen(color="b", width=2)
+                saxs1d[0], saxs1d[2], name="cutoff",
+                pen=theme.pen(_OUTLIER_CURVE_COLORS["cutoff"], 2),
             )
             p.plot(
                 saxs1d[0],
                 saxs1d[3],
                 name="maximum value",
-                pen=pg.mkPen(color="r", width=2),
+                pen=theme.pen(_OUTLIER_CURVE_COLORS["maximum"], 2),
             )
-            p.setLabel("bottom", x_label)
+            p.setLabel("bottom", x_label, **theme.axis_label_style())
             p.setLabel(
-                "left", "Index of dispersion" if temporal else "Intensity (a.u.)"
+                "left",
+                "Index of dispersion" if temporal else "Intensity (a.u.)",
+                **theme.axis_label_style(),
             )
             p.setLogMode(y=True)
             kwargs = {"zero_loc": zero_loc}
@@ -1246,19 +1266,19 @@ class SimpleMaskGUI(QMainWindow, Ui):
             self.plot_index.setCurrentIndex(_plot_index("scattering"))
 
     def _set_apply_state(self, ready: bool) -> None:
-        """Enable/disable btn_mask_apply and keep its tooltip + bold in sync."""
+        """Enable/disable btn_mask_apply; enabled, it is the primary button
+        (the accent color) and its tooltip says so."""
         self.btn_mask_apply.setEnabled(ready)
         self.btn_mask_apply.setToolTip(_APPLY_TIP_READY if ready else _APPLY_TIP_DISABLED)
-        font = self.btn_mask_apply.font()
-        font.setBold(ready)
-        self.btn_mask_apply.setFont(font)
+        # the accent is on the step to take: Evaluate, then Apply
+        set_primary(self.btn_mask_apply, ready)
+        set_primary(self.btn_mask_evaluate, not ready)
 
     def _set_update_parameters_state(self, stale: bool) -> None:
-        """Enable/disable btn_update_parameters and keep its bold state in sync."""
+        """Enable/disable btn_update_parameters; enabled (the metadata was
+        edited), it is the primary button (the accent color)."""
         self.btn_update_parameters.setEnabled(stale)
-        font = self.btn_update_parameters.font()
-        font.setBold(stale)
-        self.btn_update_parameters.setFont(font)
+        set_primary(self.btn_update_parameters, stale)
 
     def _maybe_prompt_metadata_update(self) -> None:
         """If metadata was edited but not applied to the qmap, offer to update it.
@@ -1486,7 +1506,6 @@ class SimpleMaskGUI(QMainWindow, Ui):
     def _setup_maskfile_preview(self) -> None:
         """The preview of the selected mask file: an image in a plot, with
         row 0 on top and square pixels, as on the main canvas."""
-        self.maskfile_preview.setBackground((255, 255, 255))
         plot = self.maskfile_preview.getPlotItem()
         plot.addItem(self._maskfile_preview_img)
         plot.setAspectLocked(True)
@@ -2145,8 +2164,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
             self.sb_partition_dn1.setValue(1)
             self.sb_partition_sn1.setValue(9)
 
-    # Partition tabs keyed by widget rather than by their Designer label, so
-    # renaming a tab in mask.ui (e.g. "general" -> "general (GIXS)") cannot
+    # Partition tabs keyed by widget rather than by their label, so renaming
+    # a tab in view/ui_mask.py (e.g. "general" -> "general (GIXS)") cannot
     # silently break the dispatch in the methods below.
     _PARTITION_TABS = (
         ("tab_9", "q-phi"),
@@ -2380,6 +2399,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
                 elif isinstance(widget, QTabWidget):
                     config[key] = widget.currentIndex()
 
+            config["layout_version"] = _LAYOUT_VERSION
             if hasattr(self, "splitter"):
                 config["splitter_state"] = (
                     self.splitter.saveState().toBase64().data().decode()
@@ -2399,10 +2419,13 @@ class SimpleMaskGUI(QMainWindow, Ui):
                 with open(CONFIG_FILE, "r") as f:
                     config = json.load(f)
 
+                same_layout = config.get("layout_version") == _LAYOUT_VERSION
                 for key, value in config.items():
                     widget = getattr(self, key, None)
                     if key == "main_geometry":
                         self.restoreGeometry(QByteArray.fromBase64(value.encode()))
+                    elif key in ("splitter_state", "splitter_2_state") and not same_layout:
+                        continue    # sizes of another arrangement of the window
                     elif key == "splitter_state" and hasattr(self, "splitter"):
                         self.splitter.restoreState(
                             QByteArray.fromBase64(value.encode())

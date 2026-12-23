@@ -43,8 +43,6 @@ pysimplemask blemish a.h5 b.h5 c.h5 -o blemish.tif   # blemish from the bad pixe
 
 make test                          # pytest tests   (or: pytest tests)
 make lint                          # ruff check src tests
-make ui                            # regenerate gui/view/ui_mask.py from gui/view/mask.ui
-python src/pysimplemask/gui/view/compile_ui.py   # same as make ui, portable (no make needed)
 mypy                               # strict type check (config in pyproject.toml; see note)
 ```
 
@@ -191,14 +189,62 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   (`num_browsable_frames == 0`).
 
 **`gui/` — Qt only** (`src/pysimplemask/gui/`)
-- `view/mask.ui` (Designer source) → `view/ui_mask.py` (**generated** by `pyside6-uic`,
-  never hand-edited; run `make ui` after editing the `.ui`). `view/widgets.py` is the
-  custom pyqtgraph `ImageViewROI` (sets `imageAxisOrder="row-major"`).
+- `view/ui_mask.py` — the widgets of the window and their layout, **written by hand:
+  edit it directly**. It is the source; `view/mask.ui` is a backup of the layout the
+  first version was generated from, read by nothing and not kept in step (there is
+  no `make ui` and no `compile_ui.py` any more: running `pyside6-uic` over it would
+  throw the layout away). `Ui_SimpleMask.setupUi` builds, top to bottom: the top bar
+  (logo, name, the status line, the version), then `splitter_2` with the left column
+  and the image panel (toolbar of the plot settings above the image, the `infobar`
+  readout of the pixel under the cursor below it). The controller and the tests reach
+  widgets by attribute name (`btn_load`, `groupBox_8`, `gridLayout_12`, ...; the
+  Designer names were kept), so a widget keeps its name when it is moved or restyled,
+  and some tests fix where a widget is (the rows of `gridLayout_12`, the parents of
+  the mask-file preview).
+- `view/theme.py` — the look, after gixsu's desktop app: the `Tokens` (warm greys,
+  one blue accent), the app-wide style sheet, the bundled Inter font and the
+  pyqtgraph colors. Inter is four static files in `resources/` (`inter-regular`,
+  `-medium`, `-semibold`, `-bold.ttf`, one family): a style sheet's `font-weight`
+  does not reach the weight axis of a variable font (titles, tabs and primary
+  buttons were all drawn regular), and Qt loads TrueType, not WOFF2. Hierarchy is
+  by weight and size: section title 14 px / 600, sub-title 12 px / 600, labels
+  13 px / 400, hints 12 px muted. Tabs have one weight, current or not (a heavier
+  current name is wider than its tab). `apply_theme()` (Fusion + palette + font + style sheet, once per
+  QApplication) is called by `SimpleMaskGUI.__init__` before `setupUi`, so tests and
+  scripts get the same window as `pysimplemask`. Take colors from `theme.TOKENS` /
+  `theme.SERIES` and pens from `theme.pen`; no `setStyleSheet` on single widgets.
+  The style sheet selects on object names used as classes (`panel`, `topbar`,
+  `toolbar`, `hint`, `fieldLabel`, `sectionTitle`, `readout`, ...) and on the
+  `primary` / `quiet` properties of buttons.
+- `view/kit.py` — the building blocks `ui_mask.py` is made of: `Section` (a titled
+  group without a frame, `header` / `body` layouts, `title()` as a QGroupBox),
+  `FlowLayout` (a line of widgets that wraps), `Splitter` (grip handles), `Combo`
+  (narrower than its longest item, popup as wide as it), `field_label`, `hint`,
+  `rule`, and `set_primary(button, on)`. The accent marks the action to take, one
+  per section, at its bottom right: Load, Compute Partition, Save, and in Mask
+  Evaluate until something is evaluated, then Apply (`_set_apply_state` moves it);
+  Update Metadata once the metadata was edited (`_set_update_parameters_state`).
+  It replaced the bold font. Do not add a second filled button to a section.
+  `FlowLayout` centers every item on its line; `Combo` ends a name too long for it
+  in an ellipsis. Plots: `theme.style_plot`, `theme.legend_above` (the legend as a
+  line over a small plot, not on its curves), `theme.style_image_histogram`.
+  Alignment is tested: the Static / Dynamic columns of the Partition tabs are at
+  the same x in every tab (`_even_columns`; an empty grid column has no gap before
+  it, hence the placeholder widget).
+- `view/widgets.py` is the custom pyqtgraph `ImageViewROI`, a `pg.ImageView` (sets
+  `imageAxisOrder="row-major"`); its ROI and Menu buttons are hidden.
+- The status line is a `QStatusBar` (`statusbar.showMessage` as before) that sits in
+  the top bar: the window has no bar at the bottom. A styled spin box is given its
+  width in `ui_mask._fit_number` (Qt asks for far more than the number needs);
+  the room of the arrows is `SPIN_CHROME`, to change with their rule in the style
+  sheet.
 - `model/table_model.py` (Qt table model for param constraints) + `model/roi_extract.py`
   (pyqtgraph ROI items → `core.rasterize` polygons).
 - `control/main_window.py` — `SimpleMaskGUI(QMainWindow, Ui)`: wires widgets to
   `SimpleMaskModel`, renders `dset.data_display`, handles mouse/ROI input. GUI settings
   persist to `~/.pysimplemask/config.json`. `gui/app.py::main_gui()` is the entry point.
+  The saved splitter sizes carry `layout_version` (`_LAYOUT_VERSION`): raise it when
+  the panes change, and sizes saved by another layout are not restored.
 - The left column (Input / Mask / Partition / Output, the vertical `splitter`) is in
   `scrollArea_left`, pane 0 of the horizontal `splitter_2` and not collapsible. A
   splitter never makes a pane narrower than its widest line of widgets and collapses
@@ -206,7 +252,10 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   scrolls. With no saved splitter state, `_fit_left_column` (after `show()`, when the
   size hints are final) gives the column the width its widgets need, since the size
   hint of a scroll area is capped by Qt. That width is set by the widest line in the
-  column (now the BeamCenter buttons): a line added there should wrap, not widen it.
+  column (now the six tabs of the Mask section, 467 px): a line added there should
+  wrap (`kit.FlowLayout`, as the beam-center buttons do), not widen it. The column
+  is also made to fit the default window height (890 px) without a vertical
+  scrollbar, which would add its width: check both after a change there.
 
 To add a beamline: add a branch in `core/reader/__init__.get_reader` plus a `FileReader`
 subclass under `core/reader/beamlines/`.
@@ -281,5 +330,6 @@ scattering geometry, else the scalars as before.
 - Metadata flows reader → `qmap`: editing parameters in the GUI ParameterTree calls
   `SimpleMaskModel.update_parameters()`, which recomputes the qmap and refreshes the mask
   kernel's qmap. Don't recompute geometry inline elsewhere.
-- `view/ui_mask.py` is generated and excluded from ruff. Edit `view/mask.ui` in Qt
-  Designer, run `make ui`, then wire new widgets in `control/main_window.py`.
+- The layout is Python: add or move a widget in `view/ui_mask.py` by hand (it is
+  linted as any module), then wire it in `control/main_window.py`. Do not edit
+  `view/mask.ui` and do not regenerate anything from it; it is a backup only.

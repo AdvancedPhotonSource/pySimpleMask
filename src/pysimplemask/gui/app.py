@@ -2,18 +2,18 @@
 # See LICENSE file for details
 """GUI application entry point."""
 
-import platform
 import sys
 
 from PySide6.QtWidgets import QApplication
 
 from pysimplemask.gui.control.main_window import SimpleMaskGUI
+from pysimplemask.gui.view.theme import apply_theme
 
 
 def main_gui(path=None):
     app = QApplication(sys.argv)
-    if platform.system() == "Windows":
-        app.setStyle("Fusion")
+    app.setApplicationName("pySimpleMask")
+    apply_theme(app)    # the same look on every platform (the window would do it too)
     window = SimpleMaskGUI(path)  # noqa: F841 (kept alive by the event loop)
     app.exec()
 

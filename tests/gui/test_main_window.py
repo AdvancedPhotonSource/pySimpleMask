@@ -185,7 +185,8 @@ def test_tab_mask_targets_constant(qapp, tmp_path):
 
 def test_named_indices_match_ui_order(qapp):
     """_MaskTab and _plot_index name the widgets' items as laid out in
-    mask.ui, so reordering the .ui without updating them fails here."""
+    view/ui_mask.py, so reordering them there without updating these fails
+    here."""
     gui = SimpleMaskGUI()
     tab_labels = {
         _MaskTab.FILES: "Blemish/Files",
@@ -218,7 +219,7 @@ def test_named_indices_match_ui_order(qapp):
 
 
 def test_frame_range_presets_match_ui(qapp):
-    """Every comboBox_frame_range item of mask.ui is a preset of
+    """Every comboBox_frame_range item of view/ui_mask.py is a preset of
     _FRAME_RANGE_NUM_FRAMES or the custom range, and startup selects all
     the frames."""
     gui = SimpleMaskGUI()
@@ -1123,50 +1124,56 @@ def test_rawdata_disabled_after_loading_single_frame_rigaku(qapp, tmp_path):
         assert not gui.plot_index.model().item(idx).isEnabled()
 
 
-def test_set_apply_state_toggles_bold_with_enabled(qapp, tmp_path):
-    """_set_apply_state keeps isEnabled() and font().bold() in lockstep."""
+def _is_primary(button) -> bool:
+    """Whether the theme shows ``button`` as the action to take now (the
+    ``primary`` property that the style sheet colors)."""
+    return bool(button.property("primary"))
+
+
+def test_set_apply_state_toggles_primary_with_enabled(qapp, tmp_path):
+    """_set_apply_state keeps isEnabled() and the primary look in lockstep."""
     gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
     gui._set_apply_state(True)
     assert gui.btn_mask_apply.isEnabled()
-    assert gui.btn_mask_apply.font().bold()
+    assert _is_primary(gui.btn_mask_apply)
     gui._set_apply_state(False)
     assert not gui.btn_mask_apply.isEnabled()
-    assert not gui.btn_mask_apply.font().bold()
+    assert not _is_primary(gui.btn_mask_apply)
 
 
-def test_set_update_parameters_state_toggles_bold_with_enabled(qapp, tmp_path):
-    """_set_update_parameters_state keeps isEnabled() and font().bold() in lockstep."""
+def test_set_update_parameters_state_toggles_primary_with_enabled(qapp, tmp_path):
+    """_set_update_parameters_state keeps isEnabled() and the primary look in lockstep."""
     gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
     gui._set_update_parameters_state(True)
     assert gui.btn_update_parameters.isEnabled()
-    assert gui.btn_update_parameters.font().bold()
+    assert _is_primary(gui.btn_update_parameters)
     gui._set_update_parameters_state(False)
     assert not gui.btn_update_parameters.isEnabled()
-    assert not gui.btn_update_parameters.font().bold()
+    assert not _is_primary(gui.btn_update_parameters)
 
 
-def test_apply_button_bold_after_evaluate_and_apply(qapp, tmp_path):
-    """mask_evaluate_current_tab / mask_apply_current_tab drive bold via _set_apply_state."""
+def test_apply_button_primary_after_evaluate_and_apply(qapp, tmp_path):
+    """mask_evaluate_current_tab / mask_apply_current_tab drive the primary look via _set_apply_state."""
     gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
     gui.MaskWidget.setCurrentIndex(_MaskTab.BINARY)  # -> mask_threshold
     gui.mask_evaluate_current_tab()
     assert gui.btn_mask_apply.isEnabled()
-    assert gui.btn_mask_apply.font().bold()
+    assert _is_primary(gui.btn_mask_apply)
     gui.mask_apply_current_tab()
     assert not gui.btn_mask_apply.isEnabled()
-    assert not gui.btn_mask_apply.font().bold()
+    assert not _is_primary(gui.btn_mask_apply)
 
 
-def test_update_parameters_button_bold_after_edit_and_sync(qapp, tmp_path):
-    """display_metadata / update_parameter_to_dset drive bold via _set_update_parameters_state."""
+def test_update_parameters_button_primary_after_edit_and_sync(qapp, tmp_path):
+    """display_metadata / update_parameter_to_dset drive the primary look via _set_update_parameters_state."""
     gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
     gui.display_metadata()
     assert not gui.btn_update_parameters.isEnabled()
-    assert not gui.btn_update_parameters.font().bold()
+    assert not _is_primary(gui.btn_update_parameters)
     param = gui.metadata_parameter.children()[0]
     gui.update_parameter_to_dset(None, [(param, "value", param.value())])
     assert gui.btn_update_parameters.isEnabled()
-    assert gui.btn_update_parameters.font().bold()
+    assert _is_primary(gui.btn_update_parameters)
 
 
 def _click_message_box(monkeypatch, button_text):
@@ -2831,3 +2838,22 @@ def test_saved_width_of_the_left_column_is_restored(qapp, tmp_path, monkeypatch)
     gui = _gui_with_settings_in(qapp, monkeypatch, config_file)
 
     assert gui.splitter_2.sizes()[0] == narrow
+
+
+def test_sizes_saved_by_another_layout_are_not_restored(qapp, tmp_path, monkeypatch):
+    """The panes of the window changed: a width saved before is that of another
+    column, and the settings file of a user holds one."""
+    import json
+
+    config_file = tmp_path / "config.json"
+    gui = _gui_with_settings_in(qapp, monkeypatch, config_file)
+    need = gui.scrollArea_left.widget().minimumSizeHint().width()
+    assert _drag_left_column_to(qapp, gui, need // 2) == need // 2
+    gui.save_load_settings(mode="save")
+    config = json.loads(config_file.read_text())
+    del config["layout_version"]            # as the layout before wrote the file
+    config_file.write_text(json.dumps(config))
+
+    gui = _gui_with_settings_in(qapp, monkeypatch, config_file)
+
+    assert gui.splitter_2.sizes()[0] == need

@@ -74,7 +74,9 @@ module structure.
 
 - All `pysimplemask.core.*` modules (Qt-free engine)
 - All `pysimplemask.gui.*` modules (PySide6 + pyqtgraph)
-- `mask.ui` (Qt Designer source) and `logo.svg` (branding)
+- `pysimplemask/resources`: `logo.svg` (branding), the Inter font of the
+  interface (`inter-*.ttf`, one file per weight, with their license) and the SVG marks of the
+  style sheet; `mask.ui` (a backup of the layout, not read by the app)
 - Implicit dependencies: numpy, scipy, h5py, scikit-image, matplotlib,
   pyqtgraph, PySide6, tifffile, imagecodecs
 

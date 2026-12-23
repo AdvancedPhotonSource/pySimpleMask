@@ -300,9 +300,12 @@ pip install -e ".[dev,gui]"   # ruff, pytest, mypy, and the Qt of the desktop ap
 
 make test                 # run tests
 make lint                 # ruff check
-make ui                   # regenerate gui/view/ui_mask.py from gui/view/mask.ui
-# or: python src/pysimplemask/gui/view/compile_ui.py
 ```
+
+The layout of the window is Python, written by hand: edit
+`src/pysimplemask/gui/view/ui_mask.py` directly (its look comes from `theme.py`
+and `kit.py` beside it). `mask.ui` there is a backup of the layout before that;
+nothing reads it and nothing is generated from it.
 
 The project follows an MVC layout: `src/pysimplemask/core/` (Qt-free, scriptable engine)
 and `src/pysimplemask/gui/` (PySide6 + pyqtgraph view/model/control). See `CLAUDE.md`
