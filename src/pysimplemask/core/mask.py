@@ -413,14 +413,8 @@ class MaskAssemble:
             source = os.path.basename(fname) if fname else "file"
             if source not in self.blemish_sources:
                 self.blemish_sources.append(source)
-        contributions = self.contribution_record[self.mask_ptr]
-        if target in self.REPLACEABLE_TARGETS:
-            contributions = tuple(c for c in contributions if c[0] != target)
-        info = dict(self.workers[target].info)
-        contributions = contributions + ((target, worker_mask, info),)
-        mask = np.ones(self.shape, dtype=bool)
-        for _, contribution, _ in contributions:
-            mask = np.logical_and(mask, contribution)
+        contributions = self._contributions_with(target, worker_mask)
+        mask = self._combine(contributions)
 
         if not np.array_equal(self.get_mask(), mask):
             del self.mask_record[self.mask_ptr + 1 :]
@@ -429,6 +423,27 @@ class MaskAssemble:
             self.contribution_record.append(contributions)
             self.mask_ptr += 1
         return self.get_mask()
+
+    def _contributions_with(self, target, worker_mask):
+        """The contributions of the current mask with that of ``target``
+        added, or put in the place of its earlier one if ``target`` is one of
+        ``REPLACEABLE_TARGETS``."""
+        contributions = self.contribution_record[self.mask_ptr]
+        if target in self.REPLACEABLE_TARGETS:
+            contributions = tuple(c for c in contributions if c[0] != target)
+        info = dict(self.workers[target].info)
+        return contributions + ((target, worker_mask, info),)
+
+    def _combine(self, contributions):
+        mask = np.ones(self.shape, dtype=bool)
+        for _, contribution, _ in contributions:
+            mask = np.logical_and(mask, contribution)
+        return mask
+
+    def mask_if_applied(self, target):
+        """The mask that ``apply(target)`` would give, without applying it:
+        what an evaluated mask would do, before anything is changed."""
+        return self._combine(self._contributions_with(target, self.get_one_mask(target)))
 
     def evaluate(self, target, info=None, **kwargs):
         """Evaluate the worker of ``target``. ``info`` (a dict of plain

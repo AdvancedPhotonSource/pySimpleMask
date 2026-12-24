@@ -182,3 +182,27 @@ def test_blemish_file_becomes_part_of_kernel_blemish(tmp_path):
     ma.apply("mask_blemish")
     assert ma.blemish_sources == ["beamstop.hdf"]
     np.testing.assert_array_equal(ma.blemish, user.astype(bool))
+
+
+def test_mask_if_applied_is_what_apply_gives_and_applies_nothing():
+    shape = (10, 10)
+    saxs = np.tile(np.arange(10.0), (10, 1))
+    ma = MaskAssemble(shape=shape, saxs_lin=saxs)
+    ma.evaluate("mask_threshold", low=0, high=5, low_enable=True, high_enable=True)
+    ma.apply("mask_threshold")
+    before_ptr, before_mask = ma.mask_ptr, ma.get_mask().copy()
+
+    roi = RoiPolygon(rectangle_vertices(center=(2, 2), size=(3, 3)), "exclusive")
+    ma.evaluate("mask_draw", **_draw_kwargs(shape, [roi]))
+    would_be = ma.mask_if_applied("mask_draw")
+
+    assert ma.mask_ptr == before_ptr and np.array_equal(ma.get_mask(), before_mask)
+    assert len(ma.mask_record) == len(ma.contribution_record) == before_ptr + 1
+    assert np.array_equal(ma.apply("mask_draw"), would_be)
+
+    # a replaceable target: the earlier contribution is replaced, not added to
+    roi2 = RoiPolygon(rectangle_vertices(center=(7, 2), size=(3, 3)), "exclusive")
+    ma.evaluate("mask_draw", **_draw_kwargs(shape, [roi2]))
+    would_be = ma.mask_if_applied("mask_draw")
+    assert would_be[2, 2] and not would_be[7, 2]
+    assert np.array_equal(ma.apply("mask_draw"), would_be)
