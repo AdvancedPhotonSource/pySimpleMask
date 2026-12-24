@@ -184,6 +184,10 @@ QPushButton[quiet="true"] {{ border-color: transparent; background: transparent;
 QPushButton[quiet="true"]:hover {{ color: {t.ink}; background: {t.surface_2}; border-color: {t.line}; }}
 QPushButton[quiet="true"]:pressed {{ background: {t.surface_3}; }}
 QPushButton[quiet="true"]:disabled {{ color: {t.faint}; background: transparent; border-color: transparent; }}
+/* the agent indicator of the top bar: muted while nothing is connected */
+QPushButton[agent] {{ font-size: 12px; }}
+QPushButton[agent="off"], QPushButton[agent="ready"] {{ color: {t.muted}; }}
+QPushButton[agent="acting"] {{ color: {t.accent}; font-weight: 600; }}
 
 /* inputs */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{

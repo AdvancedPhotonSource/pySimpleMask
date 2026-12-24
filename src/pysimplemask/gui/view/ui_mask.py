@@ -8,7 +8,8 @@ generated from; it is kept as a backup and is not read or regenerated.)
 
 ``Ui_SimpleMask.setupUi(window)`` builds the window, top to bottom:
 
-* a top bar: the name, the status line (``statusbar``) and the version;
+* a top bar: the name, the status line (``statusbar``), whether an agent can
+  drive the window (``btn_agent``) and the version;
 * ``splitter_2``, left to right:
 
   * ``scrollArea_left``, the column of the steps of the work, one pane of
@@ -265,11 +266,16 @@ class Ui_SimpleMask:        # noqa: N801 — the name the controller imports
         self.statusbar.setSizeGripEnabled(False)
         self.statusbar.setSizePolicy(Policy.Ignored, Policy.Preferred)
 
+        # whether an agent (an LLM client, over MCP) can drive the window, and
+        # what it is doing; a click lists its last commands
+        self.btn_agent = quiet(_button("Agent off"))
+        self.btn_agent.setProperty("agent", "off")
+
         self.label_version = QLabel(f"v{__version__}")
         self.label_version.setObjectName("muted")
 
-        layout = _row(logo, brand, 6, rule(vertical=True), self.statusbar, self.label_version,
-                      spacing=8)
+        layout = _row(logo, brand, 6, rule(vertical=True), self.statusbar, self.btn_agent,
+                      self.label_version, spacing=8)
         layout.setContentsMargins(PAD, 0, PAD, 0)
         layout.setStretchFactor(self.statusbar, 1)
         bar.setLayout(layout)

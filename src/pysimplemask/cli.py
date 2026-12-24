@@ -270,7 +270,7 @@ def _run_build_blemish(args) -> None:
 def main() -> None:
     """Unified pysimplemask entry point.
 
-    Subcommands: gui (default), web, build, combine, report, blemish.
+    Subcommands: gui (default), web, build, combine, report, blemish, mcp.
     Running ``pysimplemask`` with no subcommand launches the GUI.
     ``pysimplemask --path PATH`` is a backward-compatible shortcut for
     ``pysimplemask gui --path PATH``.
@@ -291,6 +291,12 @@ def main() -> None:
              "file to load (shortcut for 'gui --path PATH').",
     )
 
+    # Its own name: the default of the gui subcommand's option would hide it.
+    parser.add_argument(
+        "--no-agent", dest="no_agent_top", action="store_true",
+        help="GUI: take no commands from an LLM client (shortcut for 'gui --no-agent').",
+    )
+
     subparsers = parser.add_subparsers(dest="subcommand")
 
     # ── gui ──────────────────────────────────────────────────────────────────
@@ -303,6 +309,31 @@ def main() -> None:
              "at launch. A file that is not a dataset stands for its folder. "
              "The first dataset among the files of a directory is selected, "
              "not loaded; a directory of more than 10 files is not searched.",
+    )
+    p_gui.add_argument(
+        "--no-agent", action="store_true",
+        help="Take no commands from an LLM client: the window does not listen "
+             "for `pysimplemask mcp`. (\"agent_control\": false in "
+             "~/.pysimplemask/config.json does the same for every start.)",
+    )
+
+    # ── mcp ──────────────────────────────────────────────────────────────────
+    p_mcp = subparsers.add_parser(
+        "mcp",
+        help="MCP server (stdio) through which an LLM client drives the open GUI window.",
+        description=(
+            "Run by an LLM client (Claude Code, Pi), not by hand: an MCP server on stdin and "
+            "stdout whose tools act on the pySimpleMask window that this user has open on "
+            "this host. `pysimplemask mcp config` prints the entry that makes a client start it."
+        ),
+    )
+    mcp_sub = p_mcp.add_subparsers(dest="mcp_command")
+    p_mcp_config = mcp_sub.add_parser(
+        "config", help="Print the MCP server entry for an LLM client's configuration."
+    )
+    p_mcp_config.add_argument(
+        "--agent", choices=["claude", "pi"], default="claude",
+        help="The client to print the entry for (default: claude).",
     )
 
     # ── web ──────────────────────────────────────────────────────────────────
@@ -403,7 +434,25 @@ def main() -> None:
             raise
         # None without --path: the GUI then starts in the cwd, and looks for a
         # dataset only in a folder that --path names
+        if args.no_agent_top or getattr(args, "no_agent", False):
+            sys.exit(main_gui(args.path, agent=False))
         sys.exit(main_gui(args.path))
+
+    elif args.subcommand == "mcp":
+        if args.mcp_command == "config":
+            from pysimplemask.agent import config
+            print(config.explain(args.agent), file=sys.stderr)
+            print(config.render(args.agent))
+            return
+        # stdout is the protocol's from here on: everything else goes to stderr
+        logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+        try:
+            from pysimplemask.agent.stdio import serve
+            serve()
+        except ModuleNotFoundError as exc:
+            if exc.name and exc.name.split(".")[0] in ("mcp", "anyio"):
+                parser.error(f"`pysimplemask mcp` needs the mcp extra ({exc.name} is missing): pip install 'pysimplemask[mcp]'")
+            raise
 
     elif args.subcommand == "web":
         from pysimplemask.web.server import run_web

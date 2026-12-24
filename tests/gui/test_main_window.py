@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButto
 
 from pysimplemask.core.mask import MaskAssemble
 from pysimplemask.core.reader.base_reader import DISPLAY_FIELD, FileReader
+from pysimplemask.gui.control.action import ActionError
 from pysimplemask.gui.control.main_window import (
     _FRAME_RANGE_CUSTOM,
     _FRAME_RANGE_NUM_FRAMES,
@@ -1322,13 +1323,14 @@ def test_maybe_prompt_unapplied_mask_cancel(qapp, tmp_path, monkeypatch):
 
 
 def test_compute_partition_aborts_when_unapplied_mask_cancelled(qapp, tmp_path):
-    """compute_partition does not compute anything if the prompt returns False."""
+    """The Compute Partition button does not compute anything if the prompt
+    returns False."""
     from unittest.mock import patch
 
     gui = _load_gui(tmp_path, np.ones((3, 20, 24), dtype=np.uint16))
     with patch.object(gui, "_maybe_prompt_unapplied_mask", return_value=False):
         with patch.object(gui.sm, "compute_partition") as mock_compute:
-            gui.compute_partition()
+            gui._on_compute_partition_clicked()
     mock_compute.assert_not_called()
 
 
@@ -2214,10 +2216,15 @@ def test_compute_partition_with_empty_group_does_not_report_false_success(qapp, 
     assert gui.sb_dqnum.value() == 1
 
     gui.statusbar.clearMessage()
-    gui.compute_partition()
+    gui._on_compute_partition_clicked()      # the button: the reason on the status line
 
     assert gui.sm.new_partition is None
     assert gui.statusbar.currentMessage() != "New partition is generated."
+    assert "matched 0 pixels" in gui.statusbar.currentMessage()
+
+    with pytest.raises(ActionError, match="matched 0 pixels"):   # the action: it raises
+        gui.compute_partition()
+    assert gui.sm.new_partition is None
 
 
 def _select_draw(gui, sl_type="Circle", sl_mode="exclusive"):

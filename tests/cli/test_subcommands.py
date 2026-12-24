@@ -323,3 +323,66 @@ def test_report_cli_standalone_exits_nonzero_on_error(tmp_path):
             cli.report_cli([qmap])
     assert exc_info.value.code == 1
 
+
+
+# ---------------------------------------------------------------------------
+# agent control: gui --no-agent, mcp
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("argv", [["gui", "--no-agent"], ["--no-agent"], ["--no-agent", "gui"]])
+def test_no_agent_reaches_main_gui(monkeypatch, argv):
+    pytest.importorskip("PySide6")  # the patched module imports Qt
+    monkeypatch.setattr(sys, "argv", ["pysimplemask", *argv])
+    mock_gui = MagicMock(return_value=0)
+    with patch("pysimplemask.gui.app.main_gui", mock_gui):
+        from pysimplemask import cli
+        try:
+            cli.main()
+        except SystemExit:
+            pass
+    mock_gui.assert_called_once_with(None, agent=False)
+
+
+def test_mcp_config_prints_the_entry_as_json(monkeypatch, capsys):
+    import json
+
+    from pysimplemask import cli
+
+    monkeypatch.setattr(sys, "argv", ["pysimplemask", "mcp", "config", "--agent", "pi"])
+    cli.main()
+    captured = capsys.readouterr()
+    entry = json.loads(captured.out)["mcpServers"]["pysimplemask"]    # stdout: JSON alone
+    assert entry["command"] == sys.executable and entry["args"] == ["-m", "pysimplemask", "mcp"]
+    assert entry["exposure"] == "direct"
+    assert ".pi/mcp.json" in captured.err
+
+
+def test_mcp_runs_the_bridge(monkeypatch):
+    from pysimplemask import cli
+
+    served = []
+    monkeypatch.setattr(sys, "argv", ["pysimplemask", "mcp"])
+    with patch("pysimplemask.agent.stdio.serve", lambda: served.append(True)):
+        cli.main()
+    assert served == [True]
+
+
+def test_mcp_without_the_extra_says_what_to_install(monkeypatch, capsys):
+    from pysimplemask import cli
+
+    def missing():
+        raise ModuleNotFoundError("No module named 'mcp'", name="mcp")
+
+    monkeypatch.setattr(sys, "argv", ["pysimplemask", "mcp"])
+    with patch("pysimplemask.agent.stdio.serve", missing), pytest.raises(SystemExit):
+        cli.main()
+    assert "pysimplemask[mcp]" in capsys.readouterr().err
+
+
+def test_python_m_pysimplemask_is_the_command():
+    import subprocess
+
+    out = subprocess.run([sys.executable, "-m", "pysimplemask", "--version"],
+                         capture_output=True, text=True, check=True)
+    assert out.stdout.startswith("pySimpleMask ")

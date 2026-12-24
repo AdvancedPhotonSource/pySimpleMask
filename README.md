@@ -104,6 +104,9 @@ and a **headless Python API** that can drive the full pipeline from scripts.
   of `/qmap`, and loading such a result file restores the swing angles.
 - **Blemish builder** — `pysimplemask blemish` searches several scans for outlier
   pixels and keeps those that recur, which are the detector's and not a sample's.
+- **Agent control (MCP)** — an LLM client such as Claude Code or Pi can drive the open
+  window in plain language ("find the beam center", "mask the beamstop", "make a q-phi
+  partition with 36 dynamic q bins"); see [Driving the GUI from an LLM client](#driving-the-gui-from-an-llm-client-mcp).
 
 ## Installation
 
@@ -118,6 +121,7 @@ pip install pysimplemask          # the library and command-line tools only, no 
 git clone https://github.com/AdvancedPhotonSource/pySimpleMask.git
 cd pySimpleMask
 pip install ".[gui]"
+pip install ".[gui,mcp]"          # with the bridge for LLM clients (`pysimplemask mcp`)
 ```
 
 ## GUI Usage
@@ -145,6 +149,73 @@ pysimplemask --path /path/to/scan.h5 # load that dataset at launch (any other fi
 
 GUI state (splitter positions, beamline selection) is persisted in
 `~/.pysimplemask/config.json`.
+
+## Driving the GUI from an LLM client (MCP)
+
+The window can take commands from an LLM client (Claude Code, Pi) over the
+[Model Context Protocol](https://modelcontextprotocol.io). You keep working in the
+window as usual; the agent presses the same buttons, and everything it does shows there.
+
+```
+LLM client  --MCP (stdio)-->  pysimplemask mcp  --local socket-->  the open window
+```
+
+1. Install the `mcp` extra where pySimpleMask is installed: `pip install "pysimplemask[gui,mcp]"`.
+2. Tell the client how to start the bridge. `pysimplemask mcp config --agent claude`
+   (or `--agent pi`) prints the entry and says where it goes (`.mcp.json` for Claude
+   Code, `.pi/mcp.json` for Pi), with the interpreter of this installation:
+
+   ```json
+   {"mcpServers": {"pysimplemask": {"type": "stdio", "command": "/path/to/python", "args": ["-m", "pysimplemask", "mcp"]}}}
+   ```
+3. Start the window (`pysimplemask`) and the client, in any order, on the same host and
+   as the same user. Then ask: *"load scan.h5, find the beam center and show me"*.
+
+**What the agent can do.** Domain tools only; it cannot run code or reach arbitrary
+widgets.
+
+| | Tools |
+|---|---|
+| Look (read-only) | `get_state`, `view_image` (a picture with pixel axes, the center and the shapes), `radial_profile`, `region_stats`, `q_profile`, `list_windows` |
+| Data and geometry | `load_data`, `set_metadata`, `find_center`, `set_center` |
+| Mask (evaluate, a preview) | `mask_shape` (circle, ellipse, rectangle, polygon, line), `remove_shape`, `mask_threshold`, `mask_range` (q, phi, ... within a range), `mask_outliers`, `mask_file`, `mask_pixels` |
+| Mask (commit, history) | `mask_apply`, `mask_history` (undo, redo, reset) |
+| Partition and output | `compute_partition`, `save_qmap`, `save_mask` |
+
+**How it behaves.**
+
+- Positions are `x` (column) and `y` (row) in detector pixels, as the window shows them
+  under the cursor.
+- A setting the agent does not state keeps the value the window shows, and every result
+  lists the settings used. A mask tool is the **Evaluate** button; `mask_apply` is **Apply**.
+- The window is shared, never locked: when you changed something between two commands,
+  the agent is told what, with its next result.
+- Where the window would ask you, the agent has to say: loading over applied mask steps
+  or an unsaved partition needs `discard_current`, a reset needs `confirm`, an existing
+  file needs `overwrite`, and a partition over an evaluated but unapplied mask needs
+  `unapplied_mask`. While a dialog is open in the window, commands are refused.
+- Nothing is written except by `save_qmap` / `save_mask`, to the path given (a relative
+  path is that of the folder the client works in; a folder that does not exist yet is
+  made, and the result says so).
+- A mask step or partition made by the agent is marked in the q-map file
+  (`"actor": "agent"` and the client's name in `/qmap/processing`).
+
+**Seeing and limiting it.** The top bar shows `Agent ready` / `Agent connected` /
+`Agent: <tool>`; a click lists the last commands and what came of them. `pysimplemask
+--no-agent` starts a window that takes no commands, and `"agent_control": false` in
+`~/.pysimplemask/config.json` makes that the default. The window listens on a Unix
+socket in `/tmp/pysimplemask-<uid>/` (mode 700; `PYSIMPLEMASK_RUNTIME_DIR` moves it, for
+window and bridge alike): only processes of the same user on the same host can reach
+it, and there is no network port.
+
+With several windows open the agent uses the one started in the folder it works in, and
+otherwise asks which (`list_windows`, `use_window`). It cannot start a window. Linux,
+source or pip installs; the packaged apps and the web viewer do not take commands.
+
+None of this is needed to use or to distribute pySimpleMask. `pip install
+pysimplemask[gui]` installs no MCP package (only the bridge, `pysimplemask mcp`, needs
+the `mcp` extra), and the packaged apps are built without the bridge, do not listen,
+and show nothing about agents.
 
 ## Headless / Scripted Usage
 

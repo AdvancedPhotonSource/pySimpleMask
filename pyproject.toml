@@ -50,6 +50,10 @@ web = [
   "dash>=2.14",
   "plotly>=5.18",
 ]
+mcp = [
+  # only `pysimplemask mcp`, the bridge an LLM client starts, needs it: the GUI does not
+  "mcp>=2",
+]
 pyinstaller = [
   "pyinstaller>=6.21",
   "pysimplemask[gui]",

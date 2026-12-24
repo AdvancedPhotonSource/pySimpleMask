@@ -4,9 +4,13 @@ import json
 import logging
 import os
 import sys
+import time
 import traceback
+from collections import deque
+from contextlib import contextmanager
 from enum import IntEnum
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 import pyqtgraph as pg
@@ -17,14 +21,18 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QHeaderView,
+    QLabel,
     QLineEdit,
+    QListWidget,
     QMainWindow,
     QMenu,
     QMessageBox,
     QRadioButton,
     QSpinBox,
     QTabWidget,
+    QVBoxLayout,
 )
 
 from pyqtgraph.Qt import QtCore
@@ -34,12 +42,17 @@ from pysimplemask.core.file_handler import find_dataset
 from pysimplemask.core.io import load_pixel_list, text_to_array
 from pysimplemask.core.mask import is_periodic_angle_map
 from pysimplemask.core.model import SimpleMaskModel
-from pysimplemask.core.partition import least_multiple
+from pysimplemask.core.partition import hash_numpy_dict, least_multiple
 from pysimplemask.core.reader.base_reader import DISPLAY_FIELD
 from pysimplemask.core.reader.formats import count_frames
 from pysimplemask.core.reader.io_utils import resolve_frame_range
 from pysimplemask.core.reader.metadata import METADATA_SUFFIX
-from pysimplemask.gui.model.roi_extract import extract_roi_geometry, roi_region
+from pysimplemask.gui.control.action import ActionError, set_combo_text, set_spin_value
+from pysimplemask.gui.model.roi_extract import (
+    extract_roi_geometry,
+    roi_outline_vertices,
+    roi_region,
+)
 from pysimplemask.gui.model.table_model import (
     DrawGroupTableModel,
     XmapConstraintsTableModel,
@@ -243,6 +256,20 @@ class SimpleMaskGUI(QMainWindow, Ui):
             self.splitter_2.indexOf(self.scrollArea_left), False
         )
 
+        # Who runs the action under way ("user", or "agent" while a command
+        # of an agent is carried out), and the record of what changed the
+        # session: (revision, actor, what). An agent is told what the person
+        # at the window did since its last command (see agent_tools).
+        self._actor = "user"
+        self._actor_client = None    # the name of the agent's client, e.g. "claude-code"
+        self._action_depth = 0
+        self._revision = 0
+        self._changes = deque(maxlen=200)
+        # True from Compute Partition until the partition is saved
+        self._partition_unsaved = False
+        self._agent_server = None    # set by start_agent_server
+        self._agent_history_popup = None
+
         # Frame controls are disabled until a rawdata channel is active
         self._raw_total_frames = 0   # set by load() for frame-average range calculation
         # (row, col) of the × at the beam center of the mask file, while the
@@ -277,21 +304,26 @@ class SimpleMaskGUI(QMainWindow, Ui):
         except Exception:
             pass
             
+        self.btn_agent.clicked.connect(self._show_agent_history)
+        self._show_agent_state("off", "")
         self.btn_load.clicked.connect(self.load)
         self.comboBox_frame_range.currentIndexChanged.connect(
             self._on_frame_range_selected
         )
         self.fname.textChanged.connect(self._update_selected_total_frames)
         self._on_frame_range_selected()  # sync the inputs with the initial selection
-        self.btn_compute_qpartition.clicked.connect(self.compute_partition)
+        self.btn_compute_qpartition.clicked.connect(self._on_compute_partition_clicked)
 
         self.btn_select_raw.clicked.connect(self.select_raw)
         # self.btn_select_txt.clicked.connect(self.select_txt)
         self.btn_update_parameters.clicked.connect(self.update_parameters)
         self.btn_swapxy.clicked.connect(lambda: self.update_parameters(swapxy=True))
-        self.pushButton_goto_max.clicked.connect(self.goto_max)
-
-        self.btn_find_center.clicked.connect(self.find_center)
+        self.pushButton_goto_max.clicked.connect(
+            lambda *_: self._run_action(self.goto_max)
+        )
+        self.btn_find_center.clicked.connect(
+            lambda *_: self._run_action(self.find_center)
+        )
 
         # need a function for save button -- simple_mask_ui
         self.pushButton.clicked.connect(self.save_mask)
@@ -302,9 +334,15 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.spinBox_frame_average.valueChanged.connect(self._on_frame_average_changed)
 
         # reset, redo, undo botton for mask
-        self.btn_mask_reset.clicked.connect(lambda: self.mask_action("reset"))
-        self.btn_mask_redo.clicked.connect(lambda: self.mask_action("redo"))
-        self.btn_mask_undo.clicked.connect(lambda: self.mask_action("undo"))
+        self.btn_mask_reset.clicked.connect(
+            lambda *_: self._run_action(self.mask_action, "reset")
+        )
+        self.btn_mask_redo.clicked.connect(
+            lambda *_: self._run_action(self.mask_action, "redo")
+        )
+        self.btn_mask_undo.clicked.connect(
+            lambda *_: self._run_action(self.mask_action, "undo")
+        )
         self.btn_mask_apply.clicked.connect(self.mask_apply_current_tab)
         self._set_apply_state(False)
         self.MaskWidget.currentChanged.connect(lambda _: self._set_apply_state(False))
@@ -352,7 +390,10 @@ class SimpleMaskGUI(QMainWindow, Ui):
             self._show_draw_table_context_menu
         )
         self.mp1.sigRoiRemoved.connect(self.model_draw.removeRoiKey)
-        self.btn_mask_draw_add.clicked.connect(self.add_drawing)
+        self.mp1.sigRoiRemoved.connect(self._on_shape_removed)
+        self.btn_mask_draw_add.clicked.connect(
+            lambda *_: self._run_action(self.add_drawing)
+        )
         self.cb_selector_type.currentTextChanged.connect(
             self._on_selector_type_changed
         )
@@ -443,6 +484,8 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.comboBox_partition_mapname1.currentIndexChanged.connect(
             self.update_partition_mapname
         )
+        # ~/.pysimplemask/config.json may say "agent_control": false
+        self.agent_control = True
         # the saved settings give the width of the left column, if there are any
         self._left_column_restored = False
         self.save_load_settings(mode="load")
@@ -771,10 +814,92 @@ class SimpleMaskGUI(QMainWindow, Ui):
             "Save the current mask and partition to disk"
         )
 
-    def goto_max(self):
-        self.sm.goto_max()
-        self.display_metadata()
-        self.plot()
+    # ── actions: what they have in common (see control/action.py) ─────────────
+
+    def _require_ready(self) -> None:
+        if not self.is_ready():
+            raise ActionError("no data is loaded: load a file first")
+
+    def _run_action(self, action, *args, **kwargs):
+        """Call an action for a button or the mouse: what it cannot do goes
+        to the status line. Returns what the action returned, or None."""
+        try:
+            return action(*args, **kwargs)
+        except ActionError as exc:
+            logger.warning("%s", exc)
+            self.statusbar.showMessage(str(exc), 8000)
+            return None
+
+    @contextmanager
+    def _acting(self, what: str):
+        """Around the part of an action that changes the session: when it
+        ends without an error, the change is recorded. An action called by
+        another one is part of that one, and is not recorded by itself."""
+        self._action_depth += 1
+        try:
+            yield
+        finally:
+            self._action_depth -= 1
+        if self._action_depth == 0:
+            self._note_change(what)
+
+    def _note_change(self, what: str) -> None:
+        if self._action_depth:
+            return      # a part of the action under way, which records itself
+        self._revision += 1
+        self._changes.append((self._revision, self._actor, what))
+
+    def _center_xy(self) -> dict:
+        """The beam center as the window shows it: x is the column, y the row."""
+        x, y = self.sm.get_center(mode="xy")[:2]
+        return {"x": float(x), "y": float(y)}
+
+    def goto_max(self) -> dict:
+        """Action: move the beam center to the brightest spot of the masked,
+        smoothed image. Returns the new center and the one before."""
+        self._require_ready()
+        before = self._center_xy()
+        with self._acting("moved the beam center to the brightest spot"):
+            self.sm.goto_max()
+            # the q-map of the new center too, not only its marker
+            self.update_parameters()
+        return {"center": self._center_xy(), "previous_center": before}
+
+    def set_center(self, x: float, y: float) -> dict:
+        """Action: put the beam center at column ``x``, row ``y`` (what
+        Shift + double click does). Returns the new center and the one before."""
+        self._require_ready()
+        try:
+            x, y = float(x), float(y)
+        except (TypeError, ValueError):
+            raise ActionError(f"x and y must be numbers; got {x!r}, {y!r}") from None
+        before = self._center_xy()
+        with self._acting("set the beam center"):
+            self.update_parameters(new_center_vh=(y, x))
+        return {"center": self._center_xy(), "previous_center": before}
+
+    def set_metadata(self, values: dict) -> dict:
+        """Action: set geometry values (energy, detector_distance, pixel_size,
+        ...) by the names the metadata tree shows, and recompute the q-map.
+        Returns the values that were changed, with what they were before."""
+        self._require_ready()
+        if not isinstance(values, dict) or not values:
+            raise ActionError("values must name at least one metadata key")
+        metadata = self.sm.dset.metadata
+        new_values, changed = {}, {}
+        for key, value in values.items():
+            if not self.sm.dset.takes_metadata(key):
+                known = ", ".join(k for k in metadata if self.sm.dset.takes_metadata(k))
+                raise ActionError(f"{key!r} is not a metadata value that can be set; they are: {known}")
+            try:
+                new_values[key] = float(value)
+            except (TypeError, ValueError):
+                raise ActionError(f"{key} must be a number; got {value!r}") from None
+            changed[key] = {"value": new_values[key], "previous": metadata[key]}
+        with self._acting("changed the metadata"):
+            self.sm.dset.update_metadata(new_values)
+            self.update_parameters()
+        return {"changed": changed, "center": self._center_xy()}
 
     def update_partition_mapname(self):
         idx0 = self.comboBox_partition_mapname0.currentIndex()
@@ -798,7 +923,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
         # Shift + double-click → set beam center to the clicked pixel
         if event.modifiers() & QtCore.Qt.ShiftModifier:
             if self.is_ready():
-                self.update_parameters(new_center_vh=(row, col))
+                self._run_action(self.set_center, col, row)
             return
 
         if self.MaskWidget.currentIndex() == _MaskTab.MANUAL:
@@ -814,12 +939,36 @@ class SimpleMaskGUI(QMainWindow, Ui):
                 pos = self.sm.get_pts_with_similar_intensity(**kwargs)
                 self.mask_list_add_pts(pos)
 
-    def mask_action(self, action):
-        if not self.is_ready():
-            return
-        self.sm.mask_action(action)
-        self.plot()
-        self.plot_index.setCurrentIndex(_plot_index("scattering * mask"))
+    def mask_action(self, action: str) -> dict:
+        """Action: ``"undo"`` or ``"redo"`` one step of the mask, or ``"reset"``
+        it to the blemish (which forgets the steps: it cannot be undone).
+        Returns the mask as it is then."""
+        self._require_ready()
+        if action not in ("undo", "redo", "reset"):
+            raise ActionError(f'action must be "undo", "redo" or "reset"; got {action!r}')
+        before = self.sm.mask_kernel.mask_ptr
+        with self._acting(f"mask {action}"):  # "mask undo", "mask redo", "mask reset"
+            self.sm.mask_action(action)
+            self.plot()
+            self.plot_index.setCurrentIndex(_plot_index("scattering * mask"))
+        result = self.describe_mask()
+        result["changed"] = action == "reset" or self.sm.mask_kernel.mask_ptr != before
+        return result
+
+    def describe_mask(self) -> dict:
+        """The mask as it is, in plain values: how much of the image it
+        keeps, the steps it is made of, and whether there is a step to undo
+        or to redo."""
+        kernel = self.sm.mask_kernel
+        mask = self.sm.mask
+        return {
+            "valid_pixels": int(np.count_nonzero(mask)),
+            "total_pixels": int(mask.size),
+            "valid_fraction": round(float(np.count_nonzero(mask) / mask.size), 5),
+            "steps": kernel.describe_steps(),
+            "can_undo": kernel.mask_ptr > kernel.mask_ptr_min,
+            "can_redo": kernel.mask_ptr < len(kernel.mask_record) - 1,
+        }
 
     def mask_apply_current_tab(self):
         """Apply the mask(s) for the currently active MaskWidget tab."""
@@ -852,28 +1001,41 @@ class SimpleMaskGUI(QMainWindow, Ui):
         if targets is None:
             return
         for target in targets:
-            self.mask_evaluate(target)
+            if self._run_action(self.mask_evaluate, target) is None:
+                return
         self._set_apply_state(True)
 
-    def find_center(self):
-        if not self.is_ready():
-            return
+    def find_center(self, start: str = "current") -> dict:
+        """Action: search for the beam center by the symmetry of the pattern
+        and make it the center. The search starts from the center as it is
+        (``start="current"``) or from the brightest spot of the image
+        (``"brightest"``: when the center of the metadata is far off). Returns
+        the center that was found and the one before."""
+        self._require_ready()
+        if start not in ("current", "brightest"):
+            raise ActionError(f'start must be "current" or "brightest"; got {start!r}')
+        before = self._center_xy()
+        metadata = self.sm.dset.metadata
+        kept = (metadata["beam_center_y"], metadata["beam_center_x"])
+        self.btn_find_center.setText("Finding Center ...")
+        self.btn_find_center.setDisabled(True)
+        self.centralwidget.repaint()
         try:
-            self.btn_find_center.setText("Finding Center ...")
-            self.btn_find_center.setDisabled(True)
-            self.centralwidget.repaint()
+            if start == "brightest":
+                self.sm.goto_max()
             center_vh = self.sm.find_center(beamstop_diameter=0)
-        except Exception:
+        except Exception as exc:
             traceback.print_exc()
-            self.statusbar.showMessage("Failed to find center. Abort", 2000)
-        else:
-            cen_old = self.sm.get_center()
-            self.update_parameters(new_center_vh=center_vh)
-            cen_new = self.sm.get_center()
-            logger.info(f"found center: {cen_old} --> {cen_new}")
+            self.sm.dset.set_center_vh(kept)     # the brightest spot is not kept either
+            raise ActionError(f"failed to find the center: {exc}") from exc
         finally:
             self.btn_find_center.setText("Find Center")
             self.btn_find_center.setEnabled(True)
+        with self._acting("searched for the beam center"):
+            self.update_parameters(new_center_vh=center_vh)
+        after = self._center_xy()
+        logger.info(f"found center: {before} --> {after}")
+        return {"center": after, "previous_center": before}
 
     _OUTLIER_INFO = {
         ("CircularRings", "median_absolute_deviation"): (
@@ -1023,17 +1185,199 @@ class SimpleMaskGUI(QMainWindow, Ui):
         text = self._OUTLIER_INFO.get((target, method), "")
         self.statusbar.showMessage(text)
 
-    def mask_evaluate(self, target=None):
-        if target is None or not self.is_ready():
-            return
+    # The tab of each mask target, and the names of the outlier methods as
+    # the Outlier tab lists them.
+    _MASK_TARGET_TABS: ClassVar[dict] = {
+        "mask_file": _MaskTab.FILES,
+        "mask_draw": _MaskTab.DRAW,
+        "mask_threshold": _MaskTab.BINARY,
+        "mask_list": _MaskTab.MANUAL,
+        "mask_outlier": _MaskTab.OUTLIER,
+        "mask_parameter": _MaskTab.PARAMETER,
+    }
+
+    def _check_mask_target(self, target) -> None:
+        if target not in self._MASK_TARGET_TABS:
+            names = ", ".join(self._MASK_TARGET_TABS)
+            raise ActionError(f"target must be one of: {names}; got {target!r}")
+
+    def _write_mask_settings(self, target: str, settings: dict) -> None:
+        """Put the given settings of a mask target into the widgets of its
+        tab; what is not given stays as it is."""
+        known = {
+            "mask_file": ("fname", "key", "load_metadata"),
+            "mask_draw": (),
+            "mask_threshold": ("low", "high", "low_enable", "high_enable"),
+            "mask_list": ("pixels", "replace"),
+            "mask_outlier": ("groups", "method", "cutoff", "num", "num_blocks"),
+            "mask_parameter": ("constraints",),
+        }[target]
+        unknown = sorted(set(settings) - set(known))
+        if unknown:
+            raise ActionError(
+                f"{target} has no setting {', '.join(unknown)}; it has: {', '.join(known) or 'none'}"
+            )
+        given = {key: value for key, value in settings.items() if value is not None}
+
+        if target == "mask_threshold":
+            if "low" in given:
+                set_spin_value(self.binary_threshold_low, given["low"], "low")
+            if "high" in given:
+                set_spin_value(self.binary_threshold_high, given["high"], "high")
+            if "low_enable" in given:
+                self.checkBox_threshold_low_enable.setChecked(bool(given["low_enable"]))
+            if "high_enable" in given:
+                self.checkBox_threshold_high_enable.setChecked(bool(given["high_enable"]))
+
+        elif target == "mask_file":
+            if "fname" in given:
+                fname = str(given["fname"])
+                if not os.path.isfile(fname):
+                    raise ActionError(f"not a file: {fname}")
+                self._set_maskfile(fname)
+            if "key" in given and self.comboBox_hdffile_path.isEnabled():
+                set_combo_text(self.comboBox_hdffile_path, str(given["key"]), "key")
+            if "load_metadata" in given:
+                box = self.checkBox_maskfile_metadata
+                if given["load_metadata"] and not box.isEnabled():
+                    raise ActionError(
+                        "the mask file has no geometry that this image takes: "
+                        "load_metadata cannot be set"
+                    )
+                if box.isEnabled():
+                    box.setChecked(bool(given["load_metadata"]))
+
+        elif target == "mask_list":
+            if "pixels" in given:
+                try:
+                    pts = np.asarray(given["pixels"], dtype=np.int64).reshape(-1, 2)
+                except (TypeError, ValueError):
+                    raise ActionError("pixels must be a list of (x, y) pairs") from None
+                if given.get("replace", True):
+                    self.mask_list_clear()
+                self.mask_list_add_pts(pts)
+
+        elif target == "mask_outlier":
+            if "groups" in given:
+                # resets the number of rings / the box size to the default of the choice
+                set_combo_text(self.comboBox_outlier_target, str(given["groups"]), "groups")
+            if "method" in given:
+                set_combo_text(self.comboBox_outlier_method, str(given["method"]), "method")
+            if "cutoff" in given:
+                set_spin_value(self.outlier_cutoff, given["cutoff"], "cutoff")
+            if "num" in given:
+                set_spin_value(self.outlier_num_roi, given["num"], "num")
+            if "num_blocks" in given:
+                set_spin_value(self.outlier_num_blocks, given["num_blocks"], "num_blocks")
+
+        elif target == "mask_parameter":
+            if "constraints" in given:
+                rows = []
+                for row in given["constraints"]:
+                    try:
+                        name, logic, begin, end = row
+                        begin, end = float(begin), float(end)
+                    except (TypeError, ValueError):
+                        raise ActionError(
+                            "each constraint is (map_name, logic, begin, end)"
+                        ) from None
+                    if name not in self.sm.qmap:
+                        raise ActionError(
+                            f"no map {name!r}; the maps are: {', '.join(self.sm.qmap)}"
+                        )
+                    if logic not in ("AND", "OR"):
+                        raise ActionError(f'logic must be "AND" or "OR"; got {logic!r}')
+                    if begin > end:
+                        begin, end = end, begin
+                    rows.append([name, logic, self.sm.qmap_unit[name], begin, end])
+                self.model.clear()
+                for row in rows:
+                    self.model.addRow(row)
+
+    def _read_mask_settings(self, target: str) -> dict:
+        """The settings of a mask target as the widgets of its tab show them,
+        in plain values."""
+        if target == "mask_file":
+            box = self.checkBox_maskfile_metadata
+            return {
+                "fname": self.maskfile_fname.text(),
+                "key": self.comboBox_hdffile_path.currentText(),
+                "load_metadata": box.isEnabled() and box.isChecked(),
+            }
+        if target == "mask_threshold":
+            return {
+                "low": self.binary_threshold_low.value(),
+                "high": self.binary_threshold_high.value(),
+                "low_enable": self.checkBox_threshold_low_enable.isChecked(),
+                "high_enable": self.checkBox_threshold_high_enable.isChecked(),
+            }
+        if target == "mask_list":
+            return {"num_pixels": self.mask_list_xylist.count()}
+        if target == "mask_outlier":
+            return {
+                "groups": self.comboBox_outlier_target.currentText(),
+                "method": self.comboBox_outlier_method.currentText(),
+                "cutoff": self.outlier_cutoff.value(),
+                "num": self.outlier_num_roi.value(),
+                "num_blocks": self.outlier_num_blocks.value(),
+                "inside_roi": self._outlier_roi() is not None,
+            }
+        if target == "mask_parameter":
+            return {"constraints": [list(row) for row in self.model._data]}
+        if target == "mask_draw":
+            return {"shapes": self.describe_shapes()}
+        return {}
+
+    def mask_evaluate(self, target=None, **settings) -> dict:
+        """Action: evaluate the mask of ``target`` (``mask_file``,
+        ``mask_draw``, ``mask_threshold``, ``mask_list``, ``mask_outlier``,
+        ``mask_parameter``) and show it as the preview; nothing is masked
+        until it is applied. ``settings`` are those of the tab of the target
+        (see ``_write_mask_settings``); one that is not given keeps what its
+        widget shows. Returns the settings that were used and how many pixels
+        the mask would take.
+
+        This is the evaluation alone: the Evaluate button is
+        ``mask_evaluate_current_tab``, and ``evaluate_mask`` does for a given
+        target what the button does."""
+        self._require_ready()
+        self._check_mask_target(target)
+        with self._acting(f"evaluated {target}"):
+            self._write_mask_settings(target, settings)
+            used = self._read_mask_settings(target)
+            msg, note = self._mask_evaluate(target, used)
+        result = {"target": target, "message": msg, "settings": used}
+        if note:
+            result["note"] = note
+        result.update(self._describe_candidate(target))
+        return result
+
+    def _describe_candidate(self, target: str) -> dict:
+        """What applying the evaluated mask of ``target`` would do to the
+        mask as it is now."""
+        kernel = self.sm.mask_kernel
+        candidate = kernel.get_one_mask(target)
+        after = kernel.mask_if_applied(target)
+        valid_now = int(np.count_nonzero(self.sm.mask))
+        valid_after = int(np.count_nonzero(after))
+        total = int(after.size)
+        return {
+            "masked_by_this_alone": int(candidate.size - np.count_nonzero(candidate)),
+            "valid_pixels_now": valid_now,
+            "valid_pixels_if_applied": valid_after,
+            "pixels_removed_if_applied": valid_now - valid_after,
+            "valid_fraction_if_applied": round(valid_after / total, 5),
+        }
+
+    def _mask_evaluate(self, target: str, used: dict):
+        """Evaluate ``target`` with the settings ``used`` (those of
+        ``_read_mask_settings``). Returns the message of the model and a note
+        of what could not be done, if any."""
         unavailable = None   # why the evaluation could not run, if it could not
         blocks_used = ""     # how the temporal method cut the frames
 
         if target == "mask_file":
-            kwargs = {
-                "fname": self.maskfile_fname.text(),
-                "key": self.comboBox_hdffile_path.currentText(),
-            }
+            kwargs = {"fname": used["fname"], "key": used["key"]}
         elif target == "mask_list":
             num_row = self.mask_list_xylist.count()
             val = [str(self.mask_list_xylist.item(i).text()) for i in range(num_row)]
@@ -1069,19 +1413,19 @@ class SimpleMaskGUI(QMainWindow, Ui):
             }
         elif target == "mask_threshold":
             kwargs = {
-                "low": self.binary_threshold_low.value(),
-                "high": self.binary_threshold_high.value(),
-                "low_enable": self.checkBox_threshold_low_enable.isChecked(),
-                "high_enable": self.checkBox_threshold_high_enable.isChecked(),
+                "low": used["low"],
+                "high": used["high"],
+                "low_enable": used["low_enable"],
+                "high_enable": used["high_enable"],
             }
 
         elif target == "mask_outlier":
-            num = self.outlier_num_roi.value()
-            cutoff = self.outlier_cutoff.value()
-            method = self._OUTLIER_METHODS[self.comboBox_outlier_method.currentText()]
-            outlier_target = self.comboBox_outlier_target.currentText()
+            num = used["num"]
+            cutoff = used["cutoff"]
+            method = self._OUTLIER_METHODS[used["method"]]
+            outlier_target = used["groups"]
             temporal = method == "temporal"
-            num_blocks = self.outlier_num_blocks.value()
+            num_blocks = used["num_blocks"]
             if temporal:
                 # the frames are read again: as slow as the load was
                 self.statusbar.showMessage("reading the frames in blocks...")
@@ -1174,7 +1518,38 @@ class SimpleMaskGUI(QMainWindow, Ui):
             unavailable or f"{msg}{blocks_used}{center_note}", 10000
         )
         self._show_channel("preview")
-        return
+        return f"{msg}{blocks_used}{center_note}", unavailable
+
+    def evaluate_mask(self, target: str, **settings) -> dict:
+        """Action: what the Evaluate button does, for the tab of ``target``
+        and with the given settings: the tab comes to the front, the mask is
+        evaluated and shown as the preview, and Apply is offered. See
+        ``mask_evaluate`` for the settings and for what is returned."""
+        self._require_ready()
+        self._check_mask_target(target)
+        self.MaskWidget.setCurrentIndex(self._MASK_TARGET_TABS[target])
+        result = self.mask_evaluate(target, **settings)
+        self._set_apply_state(True)
+        return result
+
+    def apply_mask(self) -> dict:
+        """Action: what the Apply button does: the mask that was evaluated on
+        the tab in front goes into the mask. Returns the mask as it is then
+        and the number of pixels that the step took."""
+        self._require_ready()
+        if not self.btn_mask_apply.isEnabled():
+            raise ActionError(
+                "no evaluated mask is waiting to be applied: evaluate one first "
+                "(a change of tab drops an evaluation)"
+            )
+        targets = _TAB_MASK_TARGETS.get(self.MaskWidget.currentIndex(), ())
+        before = int(np.count_nonzero(self.sm.mask))
+        self._apply_current_tab_targets()
+        result = self.describe_mask()
+        result["applied"] = list(targets)
+        result["pixels_removed"] = before - result["valid_pixels"]
+        return result
+
 
     def update_threshold_preset(self, target="low"):
         preset_value_mapping = {
@@ -1200,30 +1575,47 @@ class SimpleMaskGUI(QMainWindow, Ui):
             if key != "None":
                 self.binary_threshold_high.setValue(preset_value_mapping[key])
 
-    def mask_apply(self, target):
-        if not self.is_ready():
-            return
+    def mask_apply(self, target) -> dict:
+        """Action: put the evaluated mask of ``target`` into the mask. Returns
+        the mask as it is then. (The Apply button is ``mask_apply_current_tab``;
+        ``apply_mask`` does what the button does.)"""
+        self._require_ready()
+        self._check_mask_target(target)
+        with self._acting(f"applied {target}"):
+            self._mark_actor(self.sm.mask_kernel.workers[target].info)
+            self.sm.mask_apply(target)
+            # perform evaluate again so the saxs1d shows the new results;
+            if target == "mask_file":
+                self._load_maskfile_metadata()
+            elif target == "mask_outlier":
+                self.mask_evaluate(target=target)
+                # The region rectangle is a one-shot selection, consumed by Apply.
+                self._remove_outlier_roi()
+            elif target == "mask_list":
+                self.mask_list_clear()
+            elif target in ("mask_parameter", "mask_draw"):
+                # Draw ROIs are never auto-removed from the canvas by
+                # evaluate/apply — the user removes them explicitly (the ROI's
+                # own remove handle, or right-click > Remove on the draw table).
+                self._update_groupindex_checkbox_enabled()
 
-        self.sm.mask_apply(target)
-        # perform evaluate again so the saxs1d shows the new results;
-        if target == "mask_file":
-            self._load_maskfile_metadata()
-        elif target == "mask_outlier":
-            self.mask_evaluate(target=target)
-            # The region rectangle is a one-shot selection, consumed by Apply.
-            self._remove_outlier_roi()
-        elif target == "mask_list":
-            self.mask_list_clear()
-        elif target in ("mask_parameter", "mask_draw"):
-            # Draw ROIs are never auto-removed from the canvas by
-            # evaluate/apply — the user removes them explicitly (the ROI's
-            # own remove handle, or right-click > Remove on the draw table).
-            self._update_groupindex_checkbox_enabled()
+            # the preview is used up: a loaded center is the center of the image now
+            self._clear_maskfile_center()
+            self.plot()
+            self.plot_index.setCurrentIndex(_plot_index("scattering * mask"))
+        return self.describe_mask()
 
-        # the preview is used up: a loaded center is the center of the image now
-        self._clear_maskfile_center()
-        self.plot()
-        self.plot_index.setCurrentIndex(_plot_index("scattering * mask"))
+    def _mark_actor(self, info: dict) -> None:
+        """Mark in ``info``, the record of a step of the mask or of the
+        partition, that an agent made it: ``actor`` is ``"agent"`` and
+        ``agent_client`` the name of its client. A step of the person at the
+        window has neither key."""
+        info.pop("actor", None)
+        info.pop("agent_client", None)
+        if self._actor == "agent":
+            info["actor"] = "agent"
+            if self._actor_client:
+                info["agent_client"] = str(self._actor_client)
 
     def _on_plot_index_changed(self, idx):
         """Update the displayed 2D slice when the channel selector changes."""
@@ -1421,17 +1813,18 @@ class SimpleMaskGUI(QMainWindow, Ui):
         if not self.is_ready():
             return
 
-        if swapxy:
-            self.sm.dset.swapxy()
-        if new_center_vh is not None:
-            self.sm.dset.set_center_vh(new_center_vh)
-        self.sm.update_parameters()
-        self.display_metadata()
-        if self._maskfile_center is not None:
-            # where a file that gives a part of the geometry puts the beam
-            # depends on the values of the image
-            self._preview_maskfile_center()
-        self.plot()
+        with self._acting("updated the metadata"):
+            if swapxy:
+                self.sm.dset.swapxy()
+            if new_center_vh is not None:
+                self.sm.dset.set_center_vh(new_center_vh)
+            self.sm.update_parameters()
+            self.display_metadata()
+            if self._maskfile_center is not None:
+                # where a file that gives a part of the geometry puts the beam
+                # depends on the values of the image
+                self._preview_maskfile_center()
+            self.plot()
 
     def _dialog_dir(self) -> str:
         """Start directory for every file dialog: the launch directory."""
@@ -1480,6 +1873,10 @@ class SimpleMaskGUI(QMainWindow, Ui):
         )[0]
         if not fname:
             return
+        self._set_maskfile(fname)
+
+    def _set_maskfile(self, fname: str) -> None:
+        """Make ``fname`` the mask file of the Blemish/Files tab."""
         # The HDF paths are filled in before the file name is set, and without
         # signals: what follows the name and the path (the Load Metadata box,
         # the preview) then sees the file once, with its path.
@@ -1746,33 +2143,90 @@ class SimpleMaskGUI(QMainWindow, Ui):
         )
 
     def load(self) -> bool:
-        """Load the file in the fname box (asking for one if it holds none).
-        Returns whether a dataset was loaded."""
-        # self.fname.setText('/mnt/c/Users/mqichu/Documents/local_dev/pysimplemask/tests/data/E0135_La0p65_L2_013C_att04_Rq0_00001/E0135_La0p65_L2_013C_att04_Rq0_00001_0001-100000.hdf')
+        """The Load button: load the file in the fname box (asking for one if
+        it holds none). Returns whether a dataset was loaded."""
         if not os.path.isfile(self.fname.text()):
             self.select_raw()
         if not os.path.isfile(self.fname.text()):
             self.statusbar.showMessage("select a valid file")
             return False
+        return self._run_action(self.load_data) is not None
+
+    def _write_load_settings(self, settings: dict) -> None:
+        """Put the given settings of a load into the widgets of the Input
+        section; what is not given stays as it is."""
+        given = {key: value for key, value in settings.items() if value is not None}
+        if "fname" in given:
+            fname = os.path.abspath(os.path.expanduser(str(given["fname"])))
+            if not os.path.isfile(fname):
+                raise ActionError(f"not a file: {fname}")
+            self.fname.setText(fname)
+        if "beamline" in given:
+            set_combo_text(self.comboBox_beamline, str(given["beamline"]), "beamline")
+        if "frame_range" in given:
+            set_combo_text(self.comboBox_frame_range, str(given["frame_range"]), "frame_range")
+        if "begin_idx" in given or "num_frames" in given:
+            # a range of one's own: the Custom choice, which enables the two boxes
+            set_combo_text(self.comboBox_frame_range, _FRAME_RANGE_CUSTOM, "frame_range")
+            if "begin_idx" in given:
+                set_spin_value(self.spinBox_begin_idx, given["begin_idx"], "begin_idx")
+            if "num_frames" in given:
+                set_spin_value(self.spinBox_num_frames, given["num_frames"], "num_frames")
+
+    def _read_load_settings(self) -> dict:
+        """The settings of a load as the Input section shows them."""
+        return {
+            "fname": self.fname.text(),
+            "beamline": self.comboBox_beamline.currentText(),
+            "frame_range": self.comboBox_frame_range.currentText(),
+            **self._selected_frame_range(),
+        }
+
+    def load_data(self, **settings) -> dict:
+        """Action: load a dataset, which becomes the image of the window. The
+        mask, the shapes and the partition of the dataset before it are gone.
+
+        ``settings`` are those of the Input section: ``fname`` (the file),
+        ``beamline`` (``"APS_8IDI"``, ``"APS_9IDD"``, ``"NativeFiles"``),
+        ``frame_range`` (``"All frames"``, ``"1/5 of frames"``,
+        ``"1/2 of frames"``, ``"Custom"``) and, for a range of one's own,
+        ``begin_idx`` and ``num_frames`` (0: to the end). One that is not
+        given keeps what its widget shows. Returns what was loaded."""
+        self._write_load_settings(settings)
+        used = self._read_load_settings()
+        fname = used["fname"]
+        if not os.path.isfile(fname):
+            raise ActionError("no file to load: give the path of a dataset")
 
         self.btn_load.setText("loading...")
         self.statusbar.showMessage("loading data...", 120000)
         self.centralwidget.repaint()
 
-        fname = self.fname.text()
         kwargs = {
-            **self._selected_frame_range(),
-            "beamline": self.comboBox_beamline.currentText(),
+            "begin_idx": used["begin_idx"],
+            "num_frames": used["num_frames"],
+            "beamline": used["beamline"],
         }
+        reason = ""
         try:
             ok = self.sm.read_data(fname, **kwargs)
         except Exception as exc:
             ok = False
+            reason = f": {exc}"
             logger.error("Failed to load %s: %s", fname, exc)
         if not ok:
             self.btn_load.setText("Load")
             self.statusbar.showMessage(f"Failed to load: {fname}", 8000)
-            return False
+            raise ActionError(
+                f"failed to load {fname} as {used['beamline']}{reason}"
+            )
+        with self._acting("loaded a file"):
+            self._after_load()
+        return {"settings": used, **self.describe_dataset()}
+
+    def _after_load(self) -> None:
+        """Bring the window in line with the dataset that was just loaded."""
+        self._partition_unsaved = False
         # drawn ROIs belong to the previous dataset (fires sigRoiRemoved, which
         # also drops their draw-table rows)
         self.mp1.remove_rois("roi_")
@@ -1822,7 +2276,30 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.statusbar.showMessage("data is loaded", 500)
         self.btn_load.setText("Load")
         self.btn_load.repaint()
-        return True
+
+    def describe_dataset(self) -> dict:
+        """The dataset of the window in plain values: the file, the image, the
+        frames it is the mean of, the geometry and the beam center."""
+        dset = self.sm.dset
+        height, width = self.sm.shape
+        described = dset.describe_metadata()
+        processing = self.sm.describe_processing()
+        return {
+            "file": os.path.realpath(dset.fname),
+            "beamline": described["beamline"],
+            "scattering_geometry": described["scattering_geometry"],
+            "image": {"width": int(width), "height": int(height)},
+            "frames": processing["frames"],
+            "metadata_file": described["metadata_file"],
+            "metadata": {
+                key: item for key, item in described["values"].items()
+                if item["origin"] != "image"
+            },
+            "metadata_not_updated": self.btn_update_parameters.isEnabled(),
+            "center": self._center_xy(),
+            "maps": {name: self.sm.qmap_unit.get(name, "") for name in self.sm.qmap},
+        }
+
 
     def display_metadata(self):
         param_struct = self.sm.dset.get_parametertree_structure()
@@ -1838,6 +2315,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.sm.dset.update_metadata_from_changes(changes)
         # Metadata changed → qmap is stale → activate Update Parameters.
         self._set_update_parameters_state(True)
+        self._note_change("edited the metadata (not yet updated)")
 
     def _remove_xy_label(self):
         """Remove the floating (x, y) text item from the view."""
@@ -1978,11 +2456,35 @@ class SimpleMaskGUI(QMainWindow, Ui):
         self.mp1.remove_item(roi_key)  # also fires sigRoiRemoved -> removes the row
         self.model_draw.removeRoiKey(roi_key)  # defensive: row survives even if already gone
 
-    def add_drawing(self):
-        if not self.is_ready():
-            return
-        if self.MaskWidget.currentIndex() != _MaskTab.DRAW:
-            return
+    # the shapes of the Draw tab, and the values that place each on the image
+    _SHAPE_GEOMETRY: ClassVar[dict] = {
+        "Circle": ("x", "y", "radius"),
+        "Ellipse": ("x", "y", "width", "height", "angle"),
+        "Rectangle": ("x", "y", "width", "height", "angle"),
+        "Polygon": ("points",),
+    }
+
+    def add_drawing(self, shape=None, mode=None, geometry=None) -> dict:
+        """Action: put a shape on the image, for the mask of the Draw tab.
+
+        ``shape`` is ``"Circle"``, ``"Polygon"``, ``"Ellipse"`` or
+        ``"Rectangle"`` and ``mode`` ``"exclusive"`` (its inside is masked) or
+        ``"inclusive"`` (only the inside of the inclusive shapes is kept);
+        without them, what the Draw tab shows. ``geometry`` places it, in
+        pixels of the image with x the column and y the row: ``x``, ``y``
+        (the center) and ``radius`` for a circle; ``x``, ``y``, ``width``,
+        ``height`` and optionally ``angle`` (degrees, turning the x axis
+        toward the y axis) for an ellipse or a rectangle; ``points``, a list
+        of (x, y), for a polygon. Without it the shape is put at the beam
+        center in a default size, to be dragged, as the Add button does.
+
+        Returns the key of the shape and where it is."""
+        self._require_ready()
+        if shape is not None:
+            set_combo_text(self.cb_selector_type, str(shape), "shape")
+        if mode is not None:
+            set_combo_text(self.cb_selector_mode, str(mode), "mode")
+        self.MaskWidget.setCurrentIndex(_MaskTab.DRAW)
         color = ("r", "g", "y", "b", "c", "m", "k", "w")[
             self.cb_selector_color.currentIndex()
         ]
@@ -1990,11 +2492,14 @@ class SimpleMaskGUI(QMainWindow, Ui):
         sl_mode = self.cb_selector_mode.currentText()
         width = self.plot_width.value()
         num_edges = self.spinBox_num_edges.value()
+        if geometry is not None:
+            geometry = self._check_shape_geometry(sl_type, geometry)
 
         cen = self.sm.get_center(mode="xy")
         shape = self.sm.shape
         if cen[0] < 0 or cen[1] < 0 or cen[0] > shape[1] or cen[1] > shape[0]:
-            logger.warning("beam center is out of range, use image center instead")
+            if geometry is None:
+                logger.warning("beam center is out of range, use image center instead")
             cen = (shape[1] // 2, shape[0] // 2)
 
         if sl_mode == "inclusive":
@@ -2007,45 +2512,155 @@ class SimpleMaskGUI(QMainWindow, Ui):
 
         if sl_type == "Ellipse":
             size = (120, 160)
-            new_roi = pg.EllipseROI(
-                (cen[0] - size[0] // 2, cen[1] - size[1] // 2), size, **kwargs)
+            pos = (cen[0] - size[0] // 2, cen[1] - size[1] // 2)
+            if geometry is not None:
+                size = (geometry["width"], geometry["height"])
+                pos = (geometry["x"] - size[0] / 2, geometry["y"] - size[1] / 2)
+            new_roi = pg.EllipseROI(pos, size, **kwargs)
             new_roi.addScaleHandle([0.5, 0], [0.5, 0.5])
             new_roi.addScaleHandle([0.5, 1], [0.5, 0.5])
             new_roi.addScaleHandle([0, 0.5], [0.5, 0.5])
         elif sl_type == "Circle":
             radius = 60
-            new_roi = pg.CircleROI(
-                pos=[cen[0] - radius, cen[1] - radius], radius=radius, **kwargs)
+            pos = [cen[0] - radius, cen[1] - radius]
+            if geometry is not None:
+                radius = geometry["radius"]
+                pos = [geometry["x"] - radius, geometry["y"] - radius]
+            new_roi = pg.CircleROI(pos=pos, radius=radius, **kwargs)
             new_roi.addScaleHandle([0.5, 0], [0.5, 0.5])
             new_roi.addScaleHandle([0.5, 1], [0.5, 0.5])
         elif sl_type == "Polygon":
-            offset = np.random.randint(0, 360)
-            theta = np.linspace(0, np.pi * 2, num_edges + 1) + offset
-            x = 60 * np.cos(theta) + cen[0]
-            y = 60 * np.sin(theta) + cen[1]
-            new_roi = pg.PolyLineROI(np.vstack([x, y]).T, closed=True, **kwargs)
+            if geometry is not None:
+                points = geometry["points"]
+            else:
+                offset = np.random.randint(0, 360)
+                theta = np.linspace(0, np.pi * 2, num_edges + 1) + offset
+                x = 60 * np.cos(theta) + cen[0]
+                y = 60 * np.sin(theta) + cen[1]
+                points = np.vstack([x, y]).T
+            new_roi = pg.PolyLineROI(points, closed=True, **kwargs)
         elif sl_type == "Rectangle":
-            new_roi = pg.RectROI(cen, [200, 150], **kwargs)
+            pos, size = cen, [200, 150]
+            if geometry is not None:
+                size = [geometry["width"], geometry["height"]]
+                pos = (geometry["x"] - size[0] / 2, geometry["y"] - size[1] / 2)
+            new_roi = pg.RectROI(pos, size, **kwargs)
             for h in ([0, 0], [0, 0.5], [0, 1], [0.5, 0],
                       [0.5, 1], [1, 0], [1, 0.5], [1, 1]):
                 new_roi.addScaleHandle(h, [1 - h[0], 1 - h[1]])
         else:
-            logger.error("unsupported ROI type %s for button add", sl_type)
-            return
+            raise ActionError(f"unsupported ROI type {sl_type} for button add")
+        if geometry is not None and geometry.get("angle"):
+            # about its center, not about its corner
+            new_roi.setAngle(geometry["angle"], center=(0.5, 0.5))
         new_roi.sl_mode = sl_mode
-        roi_key = self.mp1.add_item(new_roi)
-        new_roi.sigRemoveRequested.connect(lambda: self.mp1.remove_item(roi_key))
-        center = new_roi.mapToItem(self.mp1.imageItem, new_roi.boundingRect().center())
-        self.model_draw.addRow(roi_key, sl_type, (center.y(), center.x()), sl_mode)
-        new_roi.sigRegionChangeFinished.connect(
-            lambda: self._on_draw_roi_changed(roi_key, new_roi)
-        )
+        with self._acting("added a shape"):
+            roi_key = self.mp1.add_item(new_roi)
+            new_roi.sigRemoveRequested.connect(lambda: self.mp1.remove_item(roi_key))
+            center = new_roi.mapToItem(self.mp1.imageItem, new_roi.boundingRect().center())
+            self.model_draw.addRow(roi_key, sl_type, (center.y(), center.x()), sl_mode)
+            new_roi.sigRegionChangeFinished.connect(
+                lambda: self._on_draw_roi_changed(roi_key, new_roi)
+            )
+        return next(item for item in self.describe_shapes() if item["key"] == roi_key)
+
+    def _check_shape_geometry(self, sl_type: str, geometry) -> dict:
+        """The geometry of a shape to add, with its numbers checked."""
+        names = self._SHAPE_GEOMETRY[sl_type]
+        if not isinstance(geometry, dict):
+            raise ActionError(f"the geometry of a {sl_type} is: {', '.join(names)}")
+        unknown = sorted(set(geometry) - set(names))
+        if unknown:
+            raise ActionError(
+                f"a {sl_type} has no {', '.join(unknown)}; its geometry is: {', '.join(names)}"
+            )
+        checked = {}
+        for name in names:
+            value = geometry.get(name)
+            if name == "angle":
+                value = 0.0 if value is None else value
+            if value is None:
+                raise ActionError(f"a {sl_type} needs {name}; its geometry is: {', '.join(names)}")
+            try:
+                if name == "points":
+                    value = np.asarray(value, dtype=float).reshape(-1, 2)
+                    if len(value) < 3:
+                        raise ValueError
+                else:
+                    value = float(value)
+                    if name in ("radius", "width", "height") and value <= 0:
+                        raise ValueError
+            except (TypeError, ValueError):
+                want = "at least three (x, y) points" if name == "points" else "a positive number"
+                if name in ("x", "y", "angle"):
+                    want = "a number"
+                raise ActionError(f"{name} must be {want}") from None
+            checked[name] = value
+        return checked
+
+    def describe_shapes(self) -> list:
+        """The shapes of the Draw tab that are on the image, in plain values:
+        for each its ``key``, ``shape``, ``mode``, the ``center`` and the
+        ``bounds`` of its outline (x the column, y the row)."""
+        rows = {row["roi_key"]: row for row in self.model_draw._data}
+        shapes = []
+        for key, roi in self.mp1.roi.items():
+            if not key.startswith("roi_"):
+                continue
+            outlines = roi_outline_vertices(roi, self.mp1.imageItem)
+            if not outlines:
+                continue
+            verts = np.vstack(outlines)          # (row, col)
+            row = rows.get(key, {})
+            shapes.append({
+                "key": key,
+                "shape": row.get("shape", type(roi).__name__),
+                "mode": getattr(roi, "sl_mode", "exclusive"),
+                # to a hundredth of a pixel: the outline is made of floats
+                "center": {
+                    "x": round(float(verts[:, 1].min() + verts[:, 1].max()) / 2, 2),
+                    "y": round(float(verts[:, 0].min() + verts[:, 0].max()) / 2, 2),
+                },
+                "bounds": {
+                    "x_min": round(float(verts[:, 1].min()), 2),
+                    "x_max": round(float(verts[:, 1].max()), 2),
+                    "y_min": round(float(verts[:, 0].min()), 2),
+                    "y_max": round(float(verts[:, 0].max()), 2),
+                },
+            })
+        return shapes
+
+    def remove_drawing(self, key=None) -> dict:
+        """Action: take the shape ``key`` off the image, or all the shapes of
+        the Draw tab without a key. A mask already applied keeps them until
+        the Draw mask is evaluated and applied again. Returns the keys that
+        were removed and the shapes that remain."""
+        self._require_ready()
+        present = [k for k in self.mp1.roi if k.startswith("roi_")]
+        if key is None:
+            keys = present
+        elif key in present:
+            keys = [key]
+        else:
+            raise ActionError(
+                f"no shape {key!r}; the shapes are: {', '.join(present) or 'none'}"
+            )
+        with self._acting("removed a shape"):
+            for k in keys:
+                self.mp1.remove_item(k)
+        return {"removed": keys, "shapes": self.describe_shapes()}
+
+
+    def _on_shape_removed(self, key: str) -> None:
+        if key.startswith("roi_"):
+            self._note_change("removed a shape")
 
     def _on_draw_roi_changed(self, roi_key, roi):
         """Keep the draw table's displayed center in sync while the ROI is
         dragged/resized on the canvas."""
         center = roi.mapToItem(self.mp1.imageItem, roi.boundingRect().center())
         self.model_draw.updateCenter(roi_key, (center.y(), center.x()))
+        self._note_change("moved or resized a shape")
 
     def update_xmap_limits(self):
         xmap_name = self.comboBox_param_xmap_name.currentText()
@@ -2207,85 +2822,196 @@ class SimpleMaskGUI(QMainWindow, Ui):
                 return key
         return None
 
-    def compute_partition(self):
+    # The tab of each kind of partition, the widget of each of its settings,
+    # and the mode of the model that the tab stands for (None: the two maps
+    # that the tab names).
+    _PARTITION_WIDGETS: ClassVar[dict] = {
+        "q-phi": {
+            "sq_num": "sb_sqnum", "dq_num": "sb_dqnum",
+            "sp_num": "sb_spnum", "dp_num": "sb_dpnum",
+            "phi_offset": "doubleSpinBox_phi_offset",
+            "style": "partition_style",
+            "symmetry_fold": "spinBox_symmetry_fold",
+        },
+        "xy-mesh": {
+            "sq_num": "sb_sxnum", "sp_num": "sb_synum",
+            "dq_num": "sb_dxnum", "dp_num": "sb_dynum",
+        },
+        "ellipse": {
+            "sq_num": "sb_sxnum_2", "sp_num": "sb_synum_2",
+            "dq_num": "sb_dxnum_2", "dp_num": "sb_dynum_2",
+        },
+        "general": {
+            "map0": "comboBox_partition_mapname0", "map1": "comboBox_partition_mapname1",
+            "sq_num": "sb_partition_sn0", "sp_num": "sb_partition_sn1",
+            "dq_num": "sb_partition_dn0", "dp_num": "sb_partition_dn1",
+        },
+    }
+    _PARTITION_MODES: ClassVar[dict] = {"q-phi": "q-phi", "xy-mesh": "x-y", "ellipse": "eq-ephi", "general": None}
+
+    def _write_partition_settings(self, settings: dict) -> None:
+        """Put the given settings of the partition into the widgets; ``kind``
+        brings its tab to the front. What is not given stays as it is."""
+        given = {key: value for key, value in settings.items() if value is not None}
+        kind = given.pop("kind", None)
+        if kind is not None:
+            if kind not in self._PARTITION_WIDGETS:
+                raise ActionError(
+                    f"kind must be one of: {', '.join(self._PARTITION_WIDGETS)}; got {kind!r}"
+                )
+            attr = next(a for a, key in self._PARTITION_TABS if key == kind)
+            self.tabWidget.setCurrentWidget(getattr(self, attr))
+        kind = self._current_partition_tab()
+        if "use_groupindex_for_subpartition" in given:
+            box = self.checkBox_use_groupindex_for_subpartition
+            wanted = bool(given.pop("use_groupindex_for_subpartition"))
+            if wanted and not box.isEnabled():
+                raise ActionError(
+                    "no groups to partition by: evaluate a mask of the Parameter "
+                    "tab or inclusive shapes of the Draw tab first"
+                )
+            if box.isEnabled():
+                box.setChecked(wanted)
+        widgets = self._PARTITION_WIDGETS.get(kind, {})
+        unknown = sorted(set(given) - set(widgets))
+        if unknown:
+            raise ActionError(
+                f"the {kind} partition has no setting {', '.join(unknown)}; "
+                f"it has: {', '.join(widgets)}"
+            )
+        for name, value in given.items():
+            widget = getattr(self, widgets[name])
+            if isinstance(widget, QComboBox):
+                set_combo_text(widget, str(value), name)
+            else:
+                set_spin_value(widget, value, name)
+
+    def _read_partition_settings(self) -> dict:
+        """The settings of the partition as the tab in front shows them: the
+        ``kind`` of the tab and the arguments of the model."""
+        kind = self._current_partition_tab()
+        if kind is None:
+            raise ActionError("the tab in front is not one of a partition")
+        values = {}
+        for name, attr in self._PARTITION_WIDGETS[kind].items():
+            widget = getattr(self, attr)
+            values[name] = (
+                widget.currentText() if isinstance(widget, QComboBox) else widget.value()
+            )
+        mode = self._PARTITION_MODES[kind]
+        if mode is None:
+            mode = f"{values.pop('map0')}-{values.pop('map1')}"
+        values["mode"] = mode
+        values["use_groupindex_for_subpartition"] = (
+            self.checkBox_use_groupindex_for_subpartition.isChecked()
+        )
+        return {"kind": kind, **values}
+
+    def _on_compute_partition_clicked(self, *_args) -> None:
+        """The Compute Partition button: the question about a mask that was
+        evaluated and not applied, then the partition."""
         if not self.is_ready():
             return
         if not self._maybe_prompt_unapplied_mask():
             return
+        self._run_action(self.compute_partition, unapplied_mask="ignore")
 
-        tab_name = self._current_partition_tab()
-        if tab_name == "q-phi":
-            kwargs = {
-                "mode": "q-phi",
-                "sq_num": self.sb_sqnum.value(),
-                "dq_num": self.sb_dqnum.value(),
-                "sp_num": self.sb_spnum.value(),
-                "dp_num": self.sb_dpnum.value(),
-                "phi_offset": self.doubleSpinBox_phi_offset.value(),
-                "style": self.partition_style.currentText(),
-                "symmetry_fold": self.spinBox_symmetry_fold.value(),
-                "use_groupindex_for_subpartition": self.checkBox_use_groupindex_for_subpartition.isChecked(),
-            }
-            sq_spinbox, sp_spinbox = self.sb_sqnum, self.sb_spnum
-        elif tab_name == "xy-mesh":
-            kwargs = {
-                "mode": "x-y",
-                "sq_num": self.sb_sxnum.value(),
-                "sp_num": self.sb_synum.value(),
-                "dq_num": self.sb_dxnum.value(),
-                "dp_num": self.sb_dynum.value(),
-                "use_groupindex_for_subpartition": self.checkBox_use_groupindex_for_subpartition.isChecked(),
-            }
-            sq_spinbox, sp_spinbox = self.sb_sxnum, self.sb_synum
-        elif tab_name == "ellipse":
-            kwargs = {
-                "mode": "eq-ephi",
-                "sq_num": self.sb_sxnum_2.value(),
-                "sp_num": self.sb_synum_2.value(),
-                "dq_num": self.sb_dxnum_2.value(),
-                "dp_num": self.sb_dynum_2.value(),
-                "use_groupindex_for_subpartition": self.checkBox_use_groupindex_for_subpartition.isChecked(),
-            }
-            sq_spinbox, sp_spinbox = self.sb_sxnum_2, self.sb_synum_2
-        elif tab_name == "general":
-            map0 = self.comboBox_partition_mapname0.currentText()
-            map1 = self.comboBox_partition_mapname1.currentText()
-            kwargs = {
-                "mode": f"{map0}-{map1}",
-                "sq_num": self.sb_partition_sn0.value(),
-                "sp_num": self.sb_partition_sn1.value(),
-                "dq_num": self.sb_partition_dn0.value(),
-                "dp_num": self.sb_partition_dn1.value(),
-                "use_groupindex_for_subpartition": self.checkBox_use_groupindex_for_subpartition.isChecked(),
-            }
-            sq_spinbox, sp_spinbox = self.sb_partition_sn0, self.sb_partition_sn1
-        else:
-            return
+    def compute_partition(self, unapplied_mask: str = "error", **settings) -> dict:
+        """Action: compute the dynamic and the static partition of the masked
+        image, and show the dynamic one.
 
-        sq_num = least_multiple(kwargs["dq_num"], kwargs["sq_num"])
-        sp_num = least_multiple(kwargs["dp_num"], kwargs["sp_num"])
-        if sq_num != kwargs["sq_num"]:
-            sq_spinbox.setValue(sq_num)
-            kwargs["sq_num"] = sq_num
-        if sp_num != kwargs["sp_num"]:
-            sp_spinbox.setValue(sp_num)
-            kwargs["sp_num"] = sp_num
+        ``settings`` are those of the Partition tabs: ``kind`` (``"q-phi"``,
+        ``"xy-mesh"``, ``"ellipse"`` or ``"general"``; it brings its tab to
+        the front), the numbers of bins ``dq_num``, ``sq_num``, ``dp_num``,
+        ``sp_num`` (dynamic and static, first and second map), and for q-phi
+        ``style`` (``"linear"``, ``"logarithmic"``), ``phi_offset`` and
+        ``symmetry_fold``, for general ``map0`` and ``map1``. One that is not
+        given keeps what its widget shows. The static numbers are raised to a
+        multiple of the dynamic ones, as needed.
+
+        ``unapplied_mask`` says what to do when a mask was evaluated and not
+        applied: ``"error"`` (refuse), ``"apply"`` it first, or ``"ignore"``
+        it. Returns the settings that were used and the partition they gave."""
+        self._require_ready()
+        if unapplied_mask not in ("error", "apply", "ignore"):
+            raise ActionError(
+                f'unapplied_mask must be "error", "apply" or "ignore"; got {unapplied_mask!r}'
+            )
+        if self.btn_mask_apply.isEnabled():
+            if unapplied_mask == "error":
+                raise ActionError(
+                    "a mask was evaluated but not applied: apply it first, or say "
+                    'what to do with it (unapplied_mask="apply" or "ignore")'
+                )
+            if unapplied_mask == "apply":
+                self._apply_current_tab_targets()
+        self._write_partition_settings(settings)
+        used = self._read_partition_settings()
+        kind = used.pop("kind")
+        kwargs = dict(used)
+
+        widgets = self._PARTITION_WIDGETS[kind]
+        for static, dynamic in (("sq_num", "dq_num"), ("sp_num", "dp_num")):
+            number = least_multiple(kwargs[dynamic], kwargs[static])
+            if number != kwargs[static]:
+                getattr(self, widgets[static]).setValue(number)
+                kwargs[static] = number
 
         self.btn_compute_qpartition.setDisabled(True)
         self.statusbar.showMessage("Computing partition ... ", 10000)
         self.centralwidget.repaint()
 
         try:
-            self.sm.compute_partition(**kwargs)
-            self.statusbar.showMessage("New partition is generated.", 1000)
-            self._show_channel("dqmap_partition")
-        except Exception:
+            with self._acting("computed a partition"):
+                self.sm.compute_partition(**kwargs)
+                self._partition_unsaved = True
+                made_by = {}
+                self._mark_actor(made_by)
+                if made_by and self.sm._provenance is not None:
+                    # in the record that is saved with the partition
+                    self.sm._provenance["processing"]["partition"] = made_by
+                self.statusbar.showMessage("New partition is generated.", 1000)
+                self._show_channel("dqmap_partition")
+        except ActionError:
+            raise
+        except Exception as exc:
             traceback.print_exc()
+            raise ActionError(f"failed to compute the partition: {exc}") from exc
         finally:
             self.btn_compute_qpartition.setEnabled(True)
             # self.btn_compute_qpartition.setStyleSheet("background-color: green")
+        return {"settings": {"kind": kind, **kwargs}, **self.describe_partition()}
+
+    def describe_partition(self) -> dict:
+        """The partition that was computed (or came with the file), in plain
+        values; ``{"computed": False}`` when there is none."""
+        partition = self.sm.new_partition
+        if partition is None:
+            return {"computed": False}
+        result = {"computed": True, "unsaved": self._partition_unsaved}
+        for name in ("dynamic", "static"):
+            roi_map = partition.get(f"{name}_roi_map")
+            if roi_map is None:
+                continue
+            counts = np.bincount(np.asarray(roi_map).ravel())[1:]
+            counts = counts[counts > 0]
+            result[name] = {
+                "bins": int(counts.size),
+                "pixels_per_bin_min": int(counts.min()) if counts.size else 0,
+                "pixels_per_bin_max": int(counts.max()) if counts.size else 0,
+            }
+        for key in ("map_names", "map_units"):
+            if key in partition:
+                result[key] = [str(v) for v in np.atleast_1d(partition[key])]
+        defaults = self.sm.default_metadata_keys()
+        if defaults:
+            result["default_metadata"] = defaults
+        return result
+
 
     def save_mask(self):
+        """The Save button: ask where to save, then save the mask and the
+        partition (or the mask alone), and say how it went."""
         if not self.is_ready():
             return
         save_type = self.comboBox_output_type.currentText()
@@ -2299,55 +3025,122 @@ class SimpleMaskGUI(QMainWindow, Ui):
             if save_fname == "":
                 logger.warning("received empty filename; exit without saving")
                 return
-            if not save_fname.endswith(".hdf"):
-                save_fname += ".hdf"
             if self.sm.new_partition is None:
-                self.compute_partition()
+                self._on_compute_partition_clicked()
                 if self.sm.new_partition is None:
                     return  # user cancelled the unapplied-mask prompt, or compute failed
-            target_function = self.sm.save_partition
-        elif save_type == "Mask-Only":
+        else:
             save_fname = QFileDialog.getSaveFileName(
                 self,
                 caption="Save mask as tif",
                 dir=self._dialog_dir(),
                 filter="TIF (*.tif)",
             )[0]
-            if not save_fname.endswith(".tif") and not save_fname.endswith(".tiff"):
-                save_fname += ".tif"
-            target_function = self.sm.save_mask
+            if save_fname == "":
+                logger.warning("received empty filename; exit without saving")
+                return
 
         try:
-            target_function(save_fname)
-            success_dialog = QMessageBox(self)
-            success_dialog.setIcon(QMessageBox.Information)
-            if save_type == "Nexus-XPCS":
-                success_dialog.setText(
-                    f"Successfully saved mask/qmap to file: {save_fname}"
-                )
-                defaults = self.sm.default_metadata_keys()
-                if defaults:
-                    success_dialog.setIcon(QMessageBox.Warning)
-                    success_dialog.setInformativeText(
-                        "The q-map was computed with default values, which no "
-                        "metadata file gave and nobody edited, for: "
-                        + ", ".join(defaults)
-                        + ". The file marks them as defaults."
-                    )
-            else:
-                success_dialog.setText(f"Successfully saved mask to file: {save_fname}")
-            success_dialog.setDetailedText(save_fname)
-            success_dialog.setWindowTitle("Success")
-            success_dialog.exec()
-        except Exception:
-            error_message = traceback.format_exc()
-            traceback.print_exc()
+            # the dialog has asked about a file that exists
+            result = self.save_output(save_fname, overwrite=True)
+        except ActionError as exc:
+            cause = exc.__cause__
+            error_message = (
+                "".join(traceback.format_exception(type(cause), cause, cause.__traceback__))
+                if cause is not None else str(exc)
+            )
             error_dialog = QMessageBox(self)
             error_dialog.setIcon(QMessageBox.Critical)
             error_dialog.setText("Failed to save mask/qmap to file")
+            error_dialog.setInformativeText(str(exc))
             error_dialog.setDetailedText(error_message)
             error_dialog.setWindowTitle("Error")
             error_dialog.exec()
+            return
+
+        save_fname = result["path"]
+        success_dialog = QMessageBox(self)
+        success_dialog.setIcon(QMessageBox.Information)
+        if save_type == "Nexus-XPCS":
+            success_dialog.setText(
+                f"Successfully saved mask/qmap to file: {save_fname}"
+            )
+            defaults = result.get("default_metadata")
+            if defaults:
+                success_dialog.setIcon(QMessageBox.Warning)
+                success_dialog.setInformativeText(
+                    "The q-map was computed with default values, which no "
+                    "metadata file gave and nobody edited, for: "
+                    + ", ".join(defaults)
+                    + ". The file marks them as defaults."
+                )
+        else:
+            success_dialog.setText(f"Successfully saved mask to file: {save_fname}")
+        success_dialog.setDetailedText(save_fname)
+        success_dialog.setWindowTitle("Success")
+        success_dialog.exec()
+
+    # the kinds of output, and the extensions of their files (the first is
+    # added to a name that has none of them)
+    _OUTPUT_EXTENSIONS: ClassVar[dict] = {
+        "Nexus-XPCS": (".hdf",),
+        "Mask-Only": (".tif", ".tiff"),
+    }
+
+    def save_output(
+        self, path, kind=None, overwrite: bool = False, make_folder: bool = False
+    ) -> dict:
+        """Action: save the mask and the partition as a q-map file (``kind``
+        ``"Nexus-XPCS"``, an HDF file that boost_corr reads) or the mask alone
+        (``"Mask-Only"``, a TIFF) to ``path``; without ``kind``, what the
+        Output section shows. A file that exists is replaced only with
+        ``overwrite``; a folder that does not exist is made only with
+        ``make_folder``, once nothing else stands in the way, and named in the
+        result (``created_folder``). Returns the path that was written."""
+        self._require_ready()
+        if kind is not None:
+            set_combo_text(self.comboBox_output_type, str(kind), "kind")
+        kind = self.comboBox_output_type.currentText()
+        if not path:
+            raise ActionError("no path to save to")
+        path = os.path.abspath(os.path.expanduser(str(path)))
+        extensions = self._OUTPUT_EXTENSIONS[kind]
+        if not path.endswith(extensions):
+            path += extensions[0]
+        folder = os.path.dirname(path)
+        if not os.path.isdir(folder) and not make_folder:
+            raise ActionError(f"no such directory: {folder}")
+        if os.path.exists(path) and not overwrite:
+            raise ActionError(f"{path} exists: give another name, or say that it may be replaced")
+        if kind == "Nexus-XPCS" and self.sm.new_partition is None:
+            raise ActionError("no partition to save: compute one first")
+
+        result = {"path": path, "kind": kind}
+        if not os.path.isdir(folder):
+            try:
+                os.makedirs(folder, exist_ok=True)
+            except OSError as exc:
+                raise ActionError(f"cannot make the folder {folder}: {exc}") from exc
+            result["created_folder"] = folder
+        try:
+            if kind == "Nexus-XPCS":
+                self.sm.save_partition(path)
+                self._partition_unsaved = False
+                result["hash"] = hash_numpy_dict(self.sm.new_partition)
+                defaults = self.sm.default_metadata_keys()
+                if defaults:
+                    result["default_metadata"] = defaults
+            else:
+                self.sm.save_mask(path)
+        except ActionError:
+            raise
+        except Exception as exc:
+            traceback.print_exc()
+            raise ActionError(f"failed to save {path}: {exc}") from exc
+        result.update(self.describe_mask())
+        self.statusbar.showMessage(f"saved {path}", 8000)
+        return result
+
 
     def mask_list_load(self):
         if not self.is_ready():
@@ -2426,6 +3219,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
                     config[key] = widget.currentIndex()
 
             config["layout_version"] = _LAYOUT_VERSION
+            config["agent_control"] = self.agent_control
             if hasattr(self, "splitter"):
                 config["splitter_state"] = (
                     self.splitter.saveState().toBase64().data().decode()
@@ -2446,6 +3240,7 @@ class SimpleMaskGUI(QMainWindow, Ui):
                     config = json.load(f)
 
                 same_layout = config.get("layout_version") == _LAYOUT_VERSION
+                self.agent_control = bool(config.get("agent_control", True))
                 for key, value in config.items():
                     widget = getattr(self, key, None)
                     if key == "main_geometry":
@@ -2477,6 +3272,102 @@ class SimpleMaskGUI(QMainWindow, Ui):
                 logger.error(f"Configuration file [{CONFIG_FILE}] not found.")
 
     def closeEvent(self, event):
+        self.stop_agent_server()
         self.save_load_settings(mode="save")
         event.accept()
+
+    # ── agent control (see pysimplemask.agent) ────────────────────────────────
+
+    def start_agent_server(self, directory=None) -> bool:
+        """Let agents (LLM clients, through ``pysimplemask mcp``) drive this
+        window: listen on the local socket of this process and announce it.
+        ``directory`` is the runtime directory, for tests. Returns whether the
+        window listens. Not done by the window itself: ``main_gui`` calls it,
+        so a window made by a script or a test takes no commands."""
+        from pysimplemask.gui.control.agent_server import AgentServer
+
+        if self._agent_server is None:
+            self._agent_server = AgentServer(self, directory=directory)
+            self._agent_server.state_changed.connect(self._show_agent_state)
+        return self._agent_server.start()
+
+    def stop_agent_server(self) -> None:
+        if self._agent_server is not None:
+            self._agent_server.stop()
+
+    _AGENT_STATE_TEXT: ClassVar[dict] = {
+        "off": "Agent off",
+        "ready": "Agent ready",
+        "connected": "Agent connected",
+        "acting": "Agent working",
+    }
+    _AGENT_STATE_TIP: ClassVar[dict] = {
+        "off": "This window takes no commands from an agent.",
+        "ready": (
+            "An LLM client (Claude Code, Pi) can drive this window through "
+            "`pysimplemask mcp`. None is connected."
+        ),
+        "connected": "An agent is connected and can drive this window.",
+        "acting": "An agent is carrying out a command.",
+    }
+
+    def _show_agent_state(self, state: str, text: str) -> None:
+        """The indicator of the top bar: whether an agent can drive the
+        window, and what it is doing."""
+        label = self._AGENT_STATE_TEXT.get(state, state)
+        if state == "acting" and text:
+            label = f"Agent: {text}"
+        self.btn_agent.setText(label)
+        tip = self._AGENT_STATE_TIP.get(state, "")
+        if state == "connected" and text:
+            tip = f"Connected: {text}. It can drive this window."
+        self.btn_agent.setToolTip(tip + " Click for its last commands.")
+        if self.btn_agent.property("agent") != state:
+            self.btn_agent.setProperty("agent", state)
+            theme.repolish(self.btn_agent)
+        if state == "acting":
+            # a command blocks the event loop: show it before it starts
+            self.btn_agent.repaint()
+
+    def agent_history_lines(self) -> list:
+        """The last commands of agents, newest first, one line each."""
+        if self._agent_server is None:
+            return []
+        lines = []
+        for entry in reversed(self._agent_server.history):
+            clock = time.strftime("%H:%M:%S", time.localtime(entry["time"]))
+            mark = "" if entry["ok"] else "  REFUSED"
+            outcome = entry["outcome"]
+            if len(outcome) > 160:
+                outcome = outcome[:157] + "..."
+            lines.append(f"{clock}  {entry['command']}{mark}\n            {outcome}")
+        return lines
+
+    def _show_agent_history(self) -> None:
+        """What a click on the indicator shows: the state, and the last
+        commands with what came of them, in a popup under the indicator. It
+        is not modal: an agent goes on while it is open."""
+        popup = QFrame(self, QtCore.Qt.WindowType.Popup)
+        popup.setObjectName("panel")
+        popup.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        layout = QVBoxLayout(popup)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
+        state = self._agent_server.state if self._agent_server is not None else "off"
+        head = QLabel(self._AGENT_STATE_TIP.get(state, ""))
+        head.setObjectName("hint")
+        head.setWordWrap(True)
+        layout.addWidget(head)
+        entries = QListWidget()
+        entries.setObjectName("agent_history")
+        entries.setWordWrap(True)
+        entries.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        entries.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        entries.addItems(self.agent_history_lines() or ["No command of an agent so far."])
+        layout.addWidget(entries)
+        popup.resize(560, 340)
+        corner = self.btn_agent.mapToGlobal(self.btn_agent.rect().bottomRight())
+        popup.move(corner.x() - popup.width(), corner.y() + 4)
+        popup.show()
+        self._agent_history_popup = popup
 

@@ -95,6 +95,10 @@ a = Analysis(
         'dash',
         'plotly',
         'flask',
+        # Nor the MCP bridge, with the "mcp" extra installed: the packaged
+        # app does not listen for agents (packaging/entrypoint.py).
+        'pysimplemask.agent.stdio',
+        'mcp',
     ],
     noarchive=False,
     optimize=0,

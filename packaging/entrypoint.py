@@ -17,7 +17,9 @@ def run():
             path = sys.argv[2]
         elif len(sys.argv) > 1:
             path = sys.argv[1]
-    main_gui(path)
+    # The packaged app takes no commands from an LLM client: that is for
+    # source/pip installs, which have the `pysimplemask mcp` bridge.
+    main_gui(path, agent=False, agent_indicator=False)
 
 
 if __name__ == "__main__":

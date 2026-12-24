@@ -11,8 +11,11 @@ builder gets which name/icon/bundle id) has real test coverage instead of
 only being checkable by actually building on each target OS.
 """
 
+import importlib.util
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPEC_SOURCE = (REPO_ROOT / "pysimplemask.spec").read_text()
@@ -111,3 +114,32 @@ def test_bundle_leaves_out_the_web_app(monkeypatch):
     # and never goes through it, so it must not be forced into the bundle.
     assert "pysimplemask.cli" not in captured["hiddenimports"]
     assert {"pysimplemask.web", "dash", "plotly", "flask"} <= set(captured["excludes"])
+
+
+def test_bundle_leaves_out_the_mcp_bridge(monkeypatch):
+    captured = {}
+
+    def analysis(*args, **kwargs):
+        captured.update(kwargs)
+        return _AnalysisStub()
+
+    _run_spec(monkeypatch, "linux", analysis=analysis)
+
+    assert {"mcp", "pysimplemask.agent.stdio"} <= set(captured["excludes"])
+
+
+def test_packaged_app_starts_without_agent_control(monkeypatch):
+    """The packaged entry point turns the listener and its indicator off: the
+    bundle has no bridge, and on Windows there is no socket to listen on."""
+    pytest.importorskip("PySide6")
+    spec = importlib.util.spec_from_file_location(
+        "packaged_entrypoint", REPO_ROOT / "packaging" / "entrypoint.py"
+    )
+    entrypoint = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entrypoint)
+
+    calls = []
+    monkeypatch.setattr(entrypoint, "main_gui", lambda *a, **k: calls.append((a, k)))
+    monkeypatch.setattr(sys, "argv", ["pySimpleMask", "--path", "/data"])
+    entrypoint.run()
+    assert calls == [(("/data",), {"agent": False, "agent_indicator": False})]

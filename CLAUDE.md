@@ -18,16 +18,18 @@ pysimplemask` pulls in **no Qt** — the GUI is imported lazily only when launch
 Use the project conda environment for all test/development work:
 
 ```bash
-/local/MQICHU/envs/l2606_simplemask_refact/bin/<tool>     # python, pytest, ruff, mypy, pysimplemask
-# or: conda activate l2606_simplemask_refact
+/local/MQICHU/envs/l2612_simplemask_mcp/bin/<tool>     # python, pytest, ruff, pysimplemask
+# or: conda activate /local/MQICHU/envs/l2612_simplemask_mcp
 ```
 
-This env has the dev tools (pytest, ruff, mypy) and an editable install of the package
-bound to *this* checkout. If `import pysimplemask` ever resolves elsewhere (the editable
-`.pth` once pointed at a sibling `pySimpleMask-refactor` path), reinstall from the repo root:
+This env (Python 3.12) belongs to the `llm-mcp` worktree: it has the dev tools (pytest,
+ruff), the `mcp` SDK (v2) and an editable install of the package bound to *this*
+checkout. The env of the other worktrees (`l2606_simplemask_refact`) has no `mcp` and
+its editable install points at another checkout: do not run this branch's tests with
+it. If `import pysimplemask` ever resolves elsewhere, reinstall from the repo root:
 
 ```bash
-/local/MQICHU/envs/l2606_simplemask_refact/bin/pip install -e ".[dev,gui]"   # gui: PySide6 and pyqtgraph (the base package has no Qt)
+/local/MQICHU/envs/l2612_simplemask_mcp/bin/pip install -e ".[dev,gui,mcp,web]"   # gui: PySide6 and pyqtgraph; mcp: the bridge; web: the Dash tests
 ```
 
 Common commands (prefix each with the env's `bin/` or activate the env first):
@@ -39,6 +41,9 @@ pysimplemask --path /data/scan.h5  # launch and load that dataset (a file that f
 pysimplemask-combine-qmaps a.h5 b.h5 out.h5   # merge two qmap HDF5 files
 pysimplemask report qmap.h5 -o report.png     # generate PDF/PNG report from qmap
 pysimplemask blemish a.h5 b.h5 c.h5 -o blemish.tif   # blemish from the bad pixels that recur in several scans
+pysimplemask mcp                   # the MCP bridge (stdio); an LLM client starts it, not a person
+pysimplemask mcp config --agent claude   # the entry for the client's .mcp.json (--agent pi: .pi/mcp.json)
+pysimplemask --no-agent            # a window that takes no commands from an agent
 
 
 make test                          # pytest tests   (or: pytest tests)
@@ -65,7 +70,11 @@ photon-statistics and temporal, the last two on simulated Poisson counts), the b
 builder, and a headless model test asserting `import pysimplemask` stays Qt-free.
 `tests/gui/` has offscreen GUI regression tests (find-center button path,
 update_parameters, the Outlier tab), `tests/cli/` and `tests/web/` the subcommands and
-the web callbacks.
+the web callbacks. `tests/agent/` (no Qt: runtime directory, tool contract, bridge
+against fake windows on real sockets, the picture) and `tests/gui/test_agent.py` (the
+tools on an offscreen window) cover agent control; `tests/gui/test_agent_mcp.py` goes
+the whole way with the SDK's client and a bridge subprocess, and is skipped without
+the `mcp` extra.
 Verify GUI changes by launching, or with an offscreen construct smoke
 (`QT_QPA_PLATFORM=offscreen`).
 
@@ -194,7 +203,7 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   first version was generated from, read by nothing and not kept in step (there is
   no `make ui` and no `compile_ui.py` any more: running `pyside6-uic` over it would
   throw the layout away). `Ui_SimpleMask.setupUi` builds, top to bottom: the top bar
-  (logo, name, the status line, the version), then `splitter_2` with the left column
+  (logo, name, the status line, the agent indicator `btn_agent`, the version), then `splitter_2` with the left column
   and the image panel (toolbar of the plot settings above the image, the `infobar`
   readout of the pixel under the cursor below it). The controller and the tests reach
   widgets by attribute name (`btn_load`, `groupBox_8`, `gridLayout_12`, ...; the
@@ -259,6 +268,94 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
 
 To add a beamline: add a branch in `core/reader/__init__.get_reader` plus a `FileReader`
 subclass under `core/reader/beamlines/`.
+
+## Actions (how the controller is driven)
+
+An **action** is a method of `SimpleMaskGUI` that does one step of the work with the
+settings it is given and returns a dict of plain values (`control/action.py` states the
+rules): `load_data`, `set_center`, `goto_max`, `find_center`, `set_metadata`,
+`update_parameters`, `mask_evaluate` / `evaluate_mask` (what the Evaluate button does
+for a target), `apply_mask`, `mask_apply`, `mask_action`, `add_drawing`,
+`remove_drawing`, `compute_partition`, `save_output`.
+- A setting that is given is written to its widget first (`_write_*_settings`, through
+  `set_combo_text` / `set_spin_value`, which refuse what a widget would silently clip),
+  then all settings are read from the widgets (`_read_*_settings`): the window always
+  shows what was done, and a setting that is not given keeps what the window shows.
+- An action **never opens a dialog**. What it cannot do it says with `ActionError`.
+  The questions a person is asked (file pickers, "unapplied mask", "metadata not
+  updated", overwrite) live in the button handlers (`load`, `save_mask`,
+  `_on_compute_partition_clicked`, ...), which then call the action through
+  `_run_action` (an `ActionError` goes to the status line). The action takes the answer
+  as an argument (`unapplied_mask="error"|"apply"|"ignore"`, `overwrite`,
+  `make_folder`: the save tools make a missing folder, the button's action does not).
+- `describe_dataset()`, `describe_mask()`, `describe_shapes()`, `describe_partition()`
+  give the state in plain values.
+- Changes are counted: `_acting(what)` around the changing part of an action records
+  `(revision, actor, what)` in `_changes` when it succeeds (only the outermost action
+  of a nest); `_note_change` does the same for what is not an action (a shape dragged,
+  metadata edited). `_actor` is `"user"` except while an agent's tool runs.
+A new button gets an action and a handler; do not put a dialog into an action.
+
+## Agent control (MCP)
+
+An LLM client drives the open window: `client --MCP/stdio--> pysimplemask mcp (bridge)
+--Unix socket--> window`. The GUI has no HTTP server and does not import `mcp`.
+
+**`agent/` — Qt-free** (`src/pysimplemask/agent/`)
+- `tools.py` — the contract: every tool's name, description and JSON schema
+  (`BRIDGE_TOOLS` answered by the bridge, `WINDOW_TOOLS` carried out in the window),
+  `INSTRUCTIONS` (sent to the client as the MCP server instructions),
+  `PATH_ARGUMENTS`, `READ_ONLY_TOOLS`, and `TOOLS_HASH`. **A tool is added here
+  first**; a test checks that the window has a `tool_<name>` with the same arguments.
+- `runtime.py` — stdlib only. The runtime directory (`/tmp/pysimplemask-<uid>`, mode
+  700, `PYSIMPLEMASK_RUNTIME_DIR` overrides; deliberately not `XDG_RUNTIME_DIR` or
+  `TMPDIR`, which window and bridge often do not share), the instance files
+  (`<pid>.json` beside `<pid>.sock`), and `Connection`: one line of JSON per message,
+  `{"id","method":"hello"|"info"|"call","params"}` → `{"id","ok","result"|"error"}`.
+- `bridge.py` — `Bridge.call(tool, arguments) -> Reply`: chooses the window (the only
+  one; of several the one started in the client's folder; else it tells the model to
+  use `list_windows` / `use_window`; a window in use is never replaced silently),
+  makes relative paths absolute from the client's folder, warns when window and bridge
+  have different `TOOLS_HASH`. No `mcp` import: tested with fake windows.
+- `stdio.py` — the only module that imports `mcp` (SDK **v2**: `Server(...,
+  on_list_tools=, on_call_tool=)`, snake_case types). Blocking socket calls run in a
+  thread (`anyio.to_thread`).
+- `render.py` — `view_image`'s PNG, drawn from the data with matplotlib's Agg canvas
+  (never pyplot: it would start a GUI backend in the window's process), axes in
+  detector pixels, row 0 on top.
+- `config.py` — the `mcpServers` entry `pysimplemask mcp config` prints
+  (`python -m pysimplemask mcp` with this interpreter; `src/pysimplemask/__main__.py`).
+- `core/probes.py` — the read-only measurements (`radial_profile`,
+  `find_shadow_edge`, `region_stats`, `map_profile`).
+
+**The window's half** (`src/pysimplemask/gui/control/`)
+- `agent_server.py` — `AgentServer`: a `QLocalServer` (`UserAccessOption`) handled on
+  the Qt main thread, so a command runs as a click would. `dispatch()` is the whole of
+  it without the socket: refuses while another command runs or a modal dialog is open,
+  makes the agent the actor for the time of one tool, adds `revision` and, when the
+  person changed something since that client's last command, `user_changes`. Keeps the
+  `history` behind the top-bar indicator (`btn_agent`).
+- `agent_tools.py` — `AgentTools.tool_<name>`: arguments checked against the schema,
+  `x`/`y` to the model's (row, col), consent arguments (`discard_current`, `confirm`),
+  stale metadata updated first and reported. It calls actions; it holds no logic of
+  the window.
+- `SimpleMaskGUI.start_agent_server()` is called by `main_gui`, **not by the window**:
+  a window built by a test or a script opens no socket. `--no-agent` and
+  `"agent_control": false` in the config turn it off.
+
+Rules: tools are of the domain (no code execution, no generic widget access);
+positions are named `x` (column) and `y` (row), never a bare pair; a `mask_*` tool
+evaluates and `mask_apply` applies; nothing is written to disk except by the save
+tools to an explicit path; steps made by an agent carry `actor: "agent"` and
+`agent_client` in `/qmap/processing` (`_mark_actor`; absent for a person's steps).
+Scope: Linux, source/pip installs, the desktop window (not the PyInstaller apps, not
+the web viewer). The packaged apps have no agent control at all:
+`packaging/entrypoint.py` calls `main_gui(path, agent=False, agent_indicator=False)`
+(no listener, no indicator) and the spec excludes `mcp` and `agent/stdio.py`. A plain
+`pip install pysimplemask[gui]` has the listener but not the `mcp` SDK, which only
+the bridge needs. Where there are no Unix sockets (Windows) `runtime_dir()` raises
+`RuntimeDirError` and `AgentServer.start()` returns False: a listener that cannot
+start is a line in the log, never a window that does not open.
 
 ## Partition model (important domain concept)
 
@@ -344,3 +441,8 @@ scattering geometry, else the scalars as before.
 - The layout is Python: add or move a widget in `view/ui_mask.py` by hand (it is
   linted as any module), then wire it in `control/main_window.py`. Do not edit
   `view/mask.ui` and do not regenerate anything from it; it is a backup only.
+- `agent/` imports neither Qt nor (outside `stdio.py`) `mcp`: a test fails otherwise.
+  Tests that open a socket use a short runtime directory under `/tmp` (a socket path
+  has to fit in about 100 bytes; pytest's `tmp_path` can be longer), and an MCP client
+  started in a test must be given `PYSIMPLEMASK_RUNTIME_DIR` in `env` (the SDK's
+  client hands on only a few variables).
