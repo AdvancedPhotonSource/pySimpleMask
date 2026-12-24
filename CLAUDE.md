@@ -126,6 +126,13 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
 - `find_center.py` — `find_center(img, mask, center_guess, tol, max_iter, max_radius)`:
   iterative centro-symmetry cross-correlation (1–2 passes typical); `max_radius=384`
   default in `SimpleMaskModel.find_center` caps the crop for speed on large detectors.
+  Masked pixels are left out of the correlation only when they are more than 2 % of
+  the crop (`estimate_center_cross_correlation`); below that they count as dark
+  pixels. So the search follows the shadow of an unmasked beamstop (the result is the
+  center of the shadow, not of the beam), and masking the beamstop first helps only
+  where the mask reaches 2 % (a detector with module gaps in its blemish: about 4 px
+  off before, under 1 px after in simulations, holder masked too and with tens of
+  counts per pixel). On a detector without gaps a beamstop mask changes nothing.
 - `outlier_removal.py` — two strategies: `outlier_removal_with_saxs` (circular q-rings)
   and `outlier_removal_adjacent_boxes` (fixed-size spatial tiles, sorted brightest-first).
   Both share the per-group statistics `compute_outlier_percentile` / `compute_outlier_mad`

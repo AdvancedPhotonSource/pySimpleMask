@@ -409,6 +409,21 @@ def test_find_center_from_the_brightest_spot(session):
     assert session("get_state")["dataset"]["center"] == result["center"]
 
 
+def test_find_center_says_when_the_beamstop_is_not_masked(session):
+    """The search follows the shadow of an unmasked beamstop: a center that
+    the mask keeps was found that way, and the result says what to do."""
+    result = session("find_center", start="brightest")
+    assert "mask the beamstop and its holder" in result["note"]
+    assert "find_center again" in result["note"]
+
+    session("mask_shape", shape="circle", x=CENTER_XY[0], y=CENTER_XY[1], radius=STOP + 3)
+    session("mask_apply")
+    again = session("find_center")
+    assert "note" not in again
+    assert abs(again["center"]["x"] - CENTER_XY[0]) < 1.0
+    assert abs(again["center"]["y"] - CENTER_XY[1]) < 1.0
+
+
 def test_set_metadata_recomputes_q(session):
     q_before = session.gui.sm.qmap["q"].copy()
     result = session("set_metadata", values={"detector_distance": 2.5})

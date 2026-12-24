@@ -48,8 +48,16 @@ I(q). Do not guess a position or a radius.
 write into the folder of the raw data unless the user says so.
 
 A usual order of work: load_data, check the geometry in get_state (energy, detector distance, \
-pixel size: wrong values make every q wrong), find_center and look at it with view_image, mask \
-the beamstop and whatever else shadows the detector, compute_partition, save_qmap.
+pixel size: wrong values make every q wrong), mask the beamstop and its holder and apply, \
+find_center and look at it with view_image, mask whatever else shadows the detector, \
+compute_partition, save_qmap.
+- The beamstop comes before find_center because the search is drawn to its shadow: while the \
+shadow is not masked the search returns the center of the shadow, which is several pixels off \
+the beam whenever the beamstop does not sit centered on it. The holder counts too: left \
+unmasked, it pulls the center toward itself.
+- If the center was searched first (the user asked for it first, or you needed it to place the \
+circle), search again once the beamstop and its holder are masked and applied. The center to \
+keep is the one found with them masked.
 """
 
 _XY = {
@@ -130,8 +138,11 @@ WINDOW_TOOLS = [
         "Search for the beam center from the symmetry of the scattering pattern and make it the "
         "center. It refines a starting point, so it needs one that is roughly right: use "
         "start=\"brightest\" when the center in the metadata is off the detector or plainly wrong. "
-        "Transmission geometry only. Returns the new and the previous center; check the new one "
-        "with view_image(around_center=...).",
+        "The search is drawn to the shadow of the beamstop and of its holder: with those not "
+        "masked it returns the center of the shadow, several pixels off the beam when the "
+        "beamstop does not sit centered on it. Mask and apply them first, or search again once "
+        "they are. Transmission geometry only. Returns the new and the previous center; check "
+        "the new one with view_image(around_center=...).",
         {"start": {"type": "string", "enum": ["current", "brightest"],
                    "description": "Start from the present center (default) or from the brightest spot of the smoothed image."}},
     ),
@@ -202,7 +213,9 @@ WINDOW_TOOLS = [
         "The shape stays on the image as an outline the user can drag. All shapes on the image "
         "count together, and applying the Draw mask again replaces what the shapes masked "
         "before. mode \"exclusive\" masks the inside of the shape; \"inclusive\" keeps only the "
-        "inside of the inclusive shapes. To mask the beamstop, use a circle at the beam center.",
+        "inside of the inclusive shapes. To mask the beamstop, use a circle that covers its "
+        "shadow with a few pixels to spare (the shadow is where view_image shows it, not "
+        "always centered on the beam) and a line or a rectangle over its holder.",
         {
             "shape": {"type": "string", "enum": ["circle", "ellipse", "rectangle", "polygon", "line"]},
             "mode": {"type": "string", "enum": ["exclusive", "inclusive"], "description": "Default exclusive."},

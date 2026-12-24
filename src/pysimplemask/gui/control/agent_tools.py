@@ -274,7 +274,7 @@ class AgentTools:
             result["suggestion"] = (
                 f"the intensity first exceeds a tenth of its peak (at r = {peak} px) at "
                 f"r = {edge} px: a circle of radius {edge + 3} px about the center covers "
-                "the shadow of the beamstop, if this center is right"
+                "the shadow of the beamstop, if the shadow is centered there"
             )
         return result
 
@@ -377,6 +377,17 @@ class AgentTools:
 
     def tool_find_center(self, start="current") -> dict:
         result = self.window.find_center(start=start)
+        # The beam is behind the beamstop: a center that the mask keeps was
+        # found with the beamstop's shadow in the pattern, which the search follows.
+        mask = self.window.sm.mask
+        row, col = (round(result["center"][key]) for key in ("y", "x"))
+        if 0 <= row < mask.shape[0] and 0 <= col < mask.shape[1] and mask[row, col]:
+            result["note"] = (
+                "nothing is masked at this center. If a beamstop shadows the beam, this is "
+                "the center of its shadow, which is several pixels off the beam when the "
+                "beamstop does not sit centered on it: mask the beamstop and its holder, "
+                "apply, and call find_center again"
+            )
         if self.window.sm.dset.stype != "Transmission":
             result["warning"] = (
                 "this is reflection geometry: the search assumes a pattern that is "

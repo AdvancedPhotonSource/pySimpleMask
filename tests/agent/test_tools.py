@@ -68,6 +68,20 @@ def test_the_instructions_state_the_conventions():
         assert word in text
 
 
+def test_the_beamstop_is_masked_before_the_center_is_searched():
+    """The search follows the shadow of an unmasked beamstop (several pixels off
+    the beam in simulations), so the usual order masks it first, and both the
+    instructions and the tool say to search again if it was not."""
+    usual = tools.INSTRUCTIONS.split("A usual order of work:")[1]
+    assert usual.index("mask the beamstop") < usual.index("find_center")
+    assert "search again" in usual
+    find_center = next(t for t in tools.WINDOW_TOOLS if t["name"] == "find_center")
+    assert "shadow of the beamstop" in find_center["description"]
+    assert "search again" in find_center["description"]
+    mask_shape = next(t for t in tools.WINDOW_TOOLS if t["name"] == "mask_shape")
+    assert "at the beam center" not in mask_shape["description"]
+
+
 def test_the_bridge_imports_neither_qt_nor_the_gui():
     """The bridge is started by a client, often where no display is: it must
     not need the gui extra."""
