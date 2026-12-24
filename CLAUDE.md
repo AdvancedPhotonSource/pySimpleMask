@@ -22,11 +22,12 @@ Use the project conda environment for all test/development work:
 # or: conda activate /local/MQICHU/envs/l2612_simplemask_mcp
 ```
 
-This env (Python 3.12) belongs to the `llm-mcp` worktree: it has the dev tools (pytest,
-ruff), the `mcp` SDK (v2) and an editable install of the package bound to *this*
-checkout. The env of the other worktrees (`l2606_simplemask_refact`) has no `mcp` and
-its editable install points at another checkout: do not run this branch's tests with
-it. If `import pysimplemask` ever resolves elsewhere, reinstall from the repo root:
+This env (Python 3.12) has the dev tools (pytest, ruff), the `mcp` SDK (v2) and an
+editable install of the package bound to the `dev` checkout. The older env
+`l2606_simplemask_refact` is bound to the same checkout but has no `mcp`: the bridge
+(`pysimplemask mcp`) does not start from it and `tests/gui/test_agent_mcp.py` is
+skipped there. If `import pysimplemask` ever resolves elsewhere, reinstall from the
+repo root:
 
 ```bash
 /local/MQICHU/envs/l2612_simplemask_mcp/bin/pip install -e ".[dev,gui,mcp,web]"   # gui: PySide6 and pyqtgraph; mcp: the bridge; web: the Dash tests
