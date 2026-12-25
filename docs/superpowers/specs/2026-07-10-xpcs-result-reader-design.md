@@ -20,7 +20,7 @@ dispatch. Example result file:
 
 ```
 /scratch/MQICHU/Datasets/xpcs_edge_computing_datasets/eiger4m/cluster_results/
-  D0131_US-Cup2_a0010_f005000_r00001_results.hdf
+  D0131_results.hdf
 ```
 
 ## File Layout (expected)
