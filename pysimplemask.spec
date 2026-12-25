@@ -7,10 +7,13 @@
 #
 # Usage:
 #   pyinstaller pysimplemask.spec
+#   PYSIMPLEMASK_TIMEPIX=1 pyinstaller pysimplemask.spec   # reads Timepix4 raw files too
 #
 # The spec uses a small entrypoint in packaging/ so the packaged binary
 # stays stable even if the internal import path changes.
 
+import importlib.util
+import os
 from pathlib import Path
 
 # SPECPATH is the directory containing this spec file (set by PyInstaller),
@@ -18,6 +21,16 @@ from pathlib import Path
 # packaging/ and src/, so both anchors are that same directory.
 spec_dir = Path(SPECPATH)
 repo_root = spec_dir
+
+# Timepix4 support needs numba and LLVM, about 200 MB, so it is packaged only
+# when asked for. Without it the app says so when a Timepix4 file is opened.
+with_timepix = os.environ.get('PYSIMPLEMASK_TIMEPIX', '0') not in ('', '0')
+if with_timepix and importlib.util.find_spec('numba') is None:
+    raise SystemExit(
+        "PYSIMPLEMASK_TIMEPIX is set, but numba is not installed: "
+        "pip install 'pysimplemask[timepix]'"
+    )
+timepix_modules = ['pysimplemask.core.reader.formats.timepix4_reader', 'numba', 'llvmlite']
 
 a = Analysis(
     [str(spec_dir / 'packaging' / 'entrypoint.py')],
@@ -62,6 +75,8 @@ a = Analysis(
         'pysimplemask.core.reader.formats.hdf',
         'pysimplemask.core.reader.formats.imm',
         'pysimplemask.core.reader.formats.rigaku',
+        'pysimplemask.core.reader.formats.timepix4',
+        *(timepix_modules if with_timepix else []),
         # gui
         'pysimplemask.gui',
         'pysimplemask.gui.app',
@@ -99,6 +114,8 @@ a = Analysis(
         # app does not listen for agents (packaging/entrypoint.py).
         'pysimplemask.agent.stdio',
         'mcp',
+        # Nor numba, unless this build is to read Timepix4 files (above).
+        *([] if with_timepix else timepix_modules),
     ],
     noarchive=False,
     optimize=0,

@@ -8,7 +8,8 @@ and a **headless Python API** that can drive the full pipeline from scripts.
 
 ## Features
 
-- **Versatile data support** — HDF5 (NeXus/XPCS), IMM, Rigaku 500k/3M binary, TIFF,
+- **Versatile data support** — HDF5 (NeXus/XPCS), IMM, Rigaku 500k/3M binary,
+  Timepix4 raw files (aeon750k `.tpx.000`, tempus `_TOP.bin`/`_BOT.bin`), TIFF,
   native TIFF images (NativeFiles beamline with editable placeholder metadata).
   Supported beamlines: APS 8-ID-I (transmission) and APS 9-ID-D (reflection/GISAXS).
   XPCS result HDF5 files (containing an `/xpcs` group) are auto-detected and their
@@ -114,7 +115,15 @@ and a **headless Python API** that can drive the full pipeline from scripts.
 ```bash
 pip install "pysimplemask[gui]"   # the desktop app (PySide6, pyqtgraph)
 pip install pysimplemask          # the library and command-line tools only, no Qt
+pip install "pysimplemask[gui,timepix]"   # the desktop app that also reads Timepix4 raw files (numba)
 ```
+
+A Timepix4 detector records photon hits, not frames. pySimpleMask sorts the hits into
+frames of 100 µs when it loads the file: that is the frame that `rawdata` shows, and
+the one that frame numbers count. Give any raw file of the acquisition, the others are
+found. A single 100 µs frame is nearly empty; raise **Average** to see the pattern.
+The packaged desktop apps are built without this unless asked for, see
+[building releases](docs/releases/building-releases.md#timepix4-support).
 
 ### From Source
 ```bash

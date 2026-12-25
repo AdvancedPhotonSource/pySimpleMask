@@ -128,6 +128,48 @@ def test_bundle_leaves_out_the_mcp_bridge(monkeypatch):
     assert {"mcp", "pysimplemask.agent.stdio"} <= set(captured["excludes"])
 
 
+_TIMEPIX_MODULES = {
+    "pysimplemask.core.reader.formats.timepix4_reader", "numba", "llvmlite",
+}
+
+
+def _analysis_of_spec(monkeypatch):
+    captured = {}
+
+    def analysis(*args, **kwargs):
+        captured.update(kwargs)
+        return _AnalysisStub()
+
+    _run_spec(monkeypatch, "linux", analysis=analysis)
+    return captured
+
+
+@pytest.mark.parametrize("value", [None, "", "0"])
+def test_bundle_leaves_out_timepix_by_default(monkeypatch, value):
+    """Also in a build environment that has numba."""
+    monkeypatch.delenv("PYSIMPLEMASK_TIMEPIX", raising=False)
+    if value is not None:
+        monkeypatch.setenv("PYSIMPLEMASK_TIMEPIX", value)
+    captured = _analysis_of_spec(monkeypatch)
+    assert _TIMEPIX_MODULES <= set(captured["excludes"])
+    assert not _TIMEPIX_MODULES & set(captured["hiddenimports"])
+
+
+def test_bundle_with_timepix_when_asked_for(monkeypatch):
+    monkeypatch.setenv("PYSIMPLEMASK_TIMEPIX", "1")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    captured = _analysis_of_spec(monkeypatch)
+    assert _TIMEPIX_MODULES <= set(captured["hiddenimports"])
+    assert not _TIMEPIX_MODULES & set(captured["excludes"])
+
+
+def test_bundle_with_timepix_needs_numba(monkeypatch):
+    monkeypatch.setenv("PYSIMPLEMASK_TIMEPIX", "1")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(SystemExit, match="numba is not installed"):
+        _analysis_of_spec(monkeypatch)
+
+
 def test_packaged_app_starts_without_agent_control(monkeypatch):
     """The packaged entry point turns the listener and its indicator off: the
     bundle has no bridge, and on Windows there is no socket to listen on."""

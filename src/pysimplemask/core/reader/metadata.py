@@ -85,8 +85,8 @@ def read_saved_metadata(fname):
         - ``display_center``: the ``beam_center_x`` / ``beam_center_y`` of the
           scalars, where the group ``metadata`` does not give that one. It is
           not the value of the parameter tree unless the swing angles are 0;
-        - ``origins``: key -> ``"file"``, ``"default"``, ``"edited"`` or
-          ``"image"``, for the values of the group ``metadata``;
+        - ``origins``: key -> ``"file"``, ``"default"``, ``"edited"``,
+          ``"detector"`` or ``"image"``, for the values of the group ``metadata``;
         - ``scattering_geometry``: ``""`` if the file does not tell;
         - ``shape``: (rows, columns) of the image, None if it does not tell.
     """

@@ -273,7 +273,9 @@ class FileReader(object):
         ``values``: for each key its ``value``, ``unit`` and ``origin``, which
         is ``"file"`` (read from the metadata file), ``"default"`` (no file
         gave it), ``"edited"`` (changed since the data was loaded: typed in, or
-        a center that was searched for) or ``"image"`` (the shape of the data).
+        a center that was searched for), ``"detector"`` (a pixel size that the
+        loader knows, whatever the file says) or ``"image"`` (the shape of the
+        data).
         """
         values = {}
         for key, value in self.metadata.items():
@@ -283,6 +285,8 @@ class FileReader(object):
                 origin = "image"
             elif key not in self.metadata_loaded or self.metadata_loaded[key] != value:
                 origin = "edited"
+            elif key == "pixel_size" and getattr(self.loader, "pixel_size", None):
+                origin = "detector"
             elif key in self.metadata_defaults:
                 origin = "default"
             else:

@@ -39,6 +39,10 @@ gui = [
   "PySide6>=6.8,<6.12",
   "pyqtgraph",
 ]
+timepix = [
+  # reading Timepix4 raw files (.tpx, .tpx.00N, tempus _TOP.bin/_BOT.bin)
+  "numba",
+]
 dev = [
   "coverage", # Testing
   "mypy",     # Type checking

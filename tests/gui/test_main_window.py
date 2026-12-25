@@ -29,6 +29,8 @@ from pysimplemask.gui.control.main_window import (
     _plot_index,
 )
 
+from ..core.reader import timepix4_synth
+
 
 @pytest.fixture(scope="module")
 def qapp():
@@ -908,6 +910,55 @@ def test_rawdata_browses_rigaku_extend_frames(qapp, tmp_path):
     # the same events as the 500k module, on the 448 columns of this one
     assert gui.mp1.image.shape == (512, 448)
     assert np.allclose(gui.mp1.image, _rigaku_module_sum(100, 200)[:, :448] / 100)
+
+
+def _write_timepix(path):
+    """A Timepix4 file with n + 1 hits of pixel (6, 5) in frame n of 100 us, for
+    four frames, and a hit in a fifth, which is cut short and left out."""
+    hits = [{"x": 1, "y": 1, "tick": 10}, {"x": 0, "y": 0, "tick": 4 * 4000 + 100}]
+    for n in range(4):
+        hits += [{"x": 5, "y": 6, "tick": n * 4000 + 100 + 37 * k} for k in range(n + 1)]
+    hits.sort(key=lambda hit: hit["tick"])
+    timepix4_synth.write_flat(path, timepix4_synth.aeon_words(hits))
+
+
+def test_rawdata_browses_timepix_in_frames_of_100_us(qapp, tmp_path):
+    pytest.importorskip("numba")
+    path = tmp_path / "scan.tpx"
+    _write_timepix(path)
+    gui = SimpleMaskGUI()
+    gui.plot_log.setChecked(False)
+    _load_file(gui, path)
+
+    assert gui.plot_index.model().item(_RAWDATA_IDX).isEnabled()
+    assert gui.spinBox_frame_average.value() == 1
+    assert gui.horizontalSlider_frame.maximum() == 3
+    gui.plot_index.setCurrentIndex(_RAWDATA_IDX)
+    assert gui.mp1.image.shape == (512, 448)
+    for n in (0, 3):
+        _show_rawdata_frame(gui, n)
+        assert gui.mp1.image[6, 5] == n + 1
+    gui.spinBox_frame_average.setValue(2)
+    _show_rawdata_frame(gui, 1)
+    assert gui.mp1.image[6, 5] == (3 + 4) / 2
+
+
+def test_timepix_without_numba_says_what_is_missing(qapp, tmp_path, monkeypatch):
+    def load_reader():
+        raise ImportError("Timepix raw files need numba")
+
+    monkeypatch.setattr("pysimplemask.core.model.load_reader", load_reader)
+    path = tmp_path / "scan.tpx"
+    _write_timepix(path)
+    gui = SimpleMaskGUI()
+    gui.fname.setText(str(path))
+    assert gui.load() is False
+    assert gui.statusbar.currentMessage() == "Timepix raw files need numba"
+    assert gui.btn_load.text() == "Load"
+
+    gui = _launch_gui(qapp, path)   # and as the file given at launch
+    assert gui.statusbar.currentMessage() == "Timepix raw files need numba"
+    assert gui.fname.text() == ""
 
 
 def test_rawdata_shows_rigaku_frames_in_log_scale(qapp, tmp_path):

@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 pySimpleMask creates **masks** and **Q-partition maps** for X-ray scattering patterns
 (SAXS / WAXS / XPCS data reduction), primarily for APS beamlines 8-ID-I and 9-ID-D. Input
 is raw detector data in many formats (HDF5, IMM, Rigaku 500k/3M binary, RigakuExtend,
-TIFF, Timepix); output is a TIFF mask and a Nexus/XPCS-compatible HDF5 partition file.
+TIFF, Timepix4); output is a TIFF mask and a Nexus/XPCS-compatible HDF5 partition file.
 
 It is split into a **Qt-free `core/`** (the masking/partition engine, usable headless from
 Python scripts) and a **PySide6 + pyqtgraph `gui/`** (view/model/control). `import
@@ -30,7 +30,7 @@ skipped there. If `import pysimplemask` ever resolves elsewhere, reinstall from 
 repo root:
 
 ```bash
-/local/MQICHU/envs/l2612_simplemask_mcp/bin/pip install -e ".[dev,gui,mcp,web]"   # gui: PySide6 and pyqtgraph; mcp: the bridge; web: the Dash tests
+/local/MQICHU/envs/l2612_simplemask_mcp/bin/pip install -e ".[dev,gui,mcp,web,timepix]"   # gui: PySide6 and pyqtgraph; mcp: the bridge; web: the Dash tests; timepix: numba
 ```
 
 Common commands (prefix each with the env's `bin/` or activate the env first):
@@ -179,7 +179,7 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   `beamlines/aps_8idi.APS8IDIReader` or `beamlines/aps_9idd.APS9IDDReader`.
 - Readers subclass `reader/base_reader.FileReader` (owns `metadata`, `scat`, the
   `data_display` channel stack, mask state, centers, `compute_qmap()`) and pick a format
-  loader from `reader/formats/` (`get_format_loader` by extension: hdf/imm/rigaku/rigaku_extend). `stype`
+  loader from `reader/formats/` (`get_format_loader` by extension: hdf/imm/rigaku/rigaku_extend/timepix4). `stype`
   selects the qmap geometry. All loaders return the per-pixel **mean** over the frame range.
 - `reader/io_utils.average_frames_parallel` (the HDF mean) reads one-frame-per-chunk
   bitshuffle / LZ4 / Blosc (or uncompressed) datasets with **threads that bypass h5py**:
@@ -194,15 +194,29 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   (373 M events, 2.9 GB) takes ~0.8 s. Chunks much smaller than that make the numpy
   calls short and the threads queue for the GIL. `rigaku_extend.py` still decodes the
   whole file into memory and sums it through a CSR matrix.
+- `formats/timepix4.py` reads the raw files of the Timepix4 detectors: aeon750k
+  (`.tpx.00N`, three chips, 512 x 1352) and tempus (`_TOP.bin` + `_BOT.bin`, one chip,
+  512 x 448). The detector writes hits, not frames: they are sorted into frames of
+  `DEFAULT_BIN_TIME_S` (100 us) at load and kept as one (pixel, count) table with the
+  first row of each frame. The last, partial frame is left out, as in boost_corr. A
+  tempus file ends in `.bin` as a Rigaku file does and is told by its header
+  (`is_timepix4_raw`), so ask that before the extension. The loader's `pixel_size`
+  (55 um) replaces that of the metadata, which has 75 um for tempus (origin
+  `"detector"`). `formats/timepix4_reader.py` is a **copy** of the reader of boost_corr,
+  which owns it: do not edit it here (`test_timepix4_reader_copy.py` compares them). It
+  needs numba (the `timepix` extra) and is imported only by `load_reader()`; without
+  numba `SimpleMaskModel.read_data` raises the ImportError that says what to install.
+  A packaged app has it only if built with `PYSIMPLEMASK_TIMEPIX=1`.
 - **Frame browsing** (the GUI's `rawdata` and `rawdata * mask` channels; the latter
   multiplies each frame by `sm.mask`, the blemish until a mask is applied): a loader that can read a few frames
   quickly sets `num_browsable_frames` and implements `get_frames_mean(begin_idx, end_idx)`
   — `HdfDataset` (h5py slice), `RigakuDataset` (the same read as its mean, above),
-  `RigakuExtendDataset` (a `searchsorted` slice of its in-memory events) and
-  `Rigaku3MDataset` (stitched modules). `default_frame_average` is the browser's default
-  window: 1, or 100 for the Rigaku loaders, whose single frames are too sparse to show.
+  `RigakuExtendDataset` (a `searchsorted` slice of its in-memory events),
+  `Rigaku3MDataset` (stitched modules) and `Timepix4Dataset`. `default_frame_average` is
+  the browser's default window: 1, or 100 for the Rigaku loaders, whose single frames are
+  too sparse to show (those of Timepix4 are too, but it opens on one, 100 us, by choice).
   `FileReader` forwards all three, so the GUI calls `sm.dset.get_frames_mean(...)` and
-  never opens the file itself. IMM, Timepix and TIFF have no frame browsing
+  never opens the file itself. IMM and TIFF have no frame browsing
   (`num_browsable_frames == 0`).
 
 **`gui/` — Qt only** (`src/pysimplemask/gui/`)

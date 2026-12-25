@@ -52,6 +52,23 @@ bash packaging/linux/build-appimage.sh v1.0.0
 
 This produces `dist/pySimpleMask-v1.0.0-x86_64.AppImage`.
 
+### Timepix4 support
+
+Reading Timepix4 raw files needs numba, which brings LLVM and adds about 200 MB. A
+build leaves it out, even when numba is installed, unless it is asked for:
+
+```bash
+pip install "pysimplemask[timepix]"
+PYSIMPLEMASK_TIMEPIX=1 bash packaging/build_gui.sh     # or build-appimage.sh, or pyinstaller
+```
+
+```powershell
+$env:PYSIMPLEMASK_TIMEPIX = "1"; powershell -ExecutionPolicy Bypass -File packaging/build_gui.ps1
+```
+
+An app that was built without it says so when a Timepix4 file is opened. The release
+workflow builds without it.
+
 ---
 
 ## How It Works

@@ -6,7 +6,7 @@ import os
 import h5py
 
 from .reader import get_reader
-from .reader.formats import HDF_ENDINGS, TIMEPIX_ENDINGS, count_frames
+from .reader.formats import HDF_ENDINGS, count_frames, is_timepix4_raw
 from .reader.metadata import METADATA_SUFFIX
 
 logger = logging.getLogger(__name__)
@@ -48,8 +48,8 @@ def looks_like_dataset(fname):
     This is a quick look, not a load: the name, then what locates the data in
     the file (the HDF5 layout, the TIFF signature, the frame count of a Rigaku
     or IMM file). No frame is read, so a file that passes can still fail to
-    load, and which beamline reads it is not considered. A Timepix file is
-    taken on its name alone. A ``*_metadata.hdf`` sidecar is never a dataset.
+    load, and which beamline reads it is not considered. A Timepix4 file is
+    taken on its name (``.tpx``) or its header (``.bin``) alone. A ``*_metadata.hdf`` sidecar is never a dataset.
     """
     if fname.endswith(METADATA_SUFFIX):
         return False
@@ -57,7 +57,7 @@ def looks_like_dataset(fname):
         if fname.lower().endswith(_TIFF_ENDINGS):   # the NativeFiles reader
             with open(fname, "rb") as f:
                 return f.read(4) in _TIFF_SIGNATURES
-        if fname.endswith(TIMEPIX_ENDINGS):
+        if is_timepix4_raw(fname):
             return True
         if h5py.is_hdf5(fname):
             with h5py.File(fname, "r") as f:

@@ -28,6 +28,8 @@ from .partition import (
     hash_numpy_dict,
     optimize_integer_array,
 )
+from .reader.formats import is_timepix4_raw
+from .reader.formats.timepix4 import load_reader
 from .reader.metadata import QMAP_CREATOR, read_saved_metadata
 from .temporal_outlier import temporal_dispersion_outliers
 from .rasterize import (
@@ -375,6 +377,10 @@ class SimpleMaskModel(object):
 
     # ------------------------------------------------------------- data / qmap
     def read_data(self, fname=None, beamline="APS_8IDI", **kwargs):
+        """Load a dataset. Returns False if there is no reader for it; raises
+        ``ImportError`` if its reader needs a package that is not installed."""
+        if fname and is_timepix4_raw(str(fname)):
+            load_reader()   # get_handler only logs why it has no reader
         self._block_sums = None
         self._outlier_info = None
         self._provenance = None
@@ -809,6 +815,10 @@ class SimpleMaskModel(object):
             total = getattr(self.dset.loader, "num_frames_total", 0)
             if total:
                 frames["num_frames_in_file"] = int(total)
+            # a detector without frames: how long the loader made them
+            frame_time_s = getattr(self.dset.loader, "frame_time_s", None)
+            if frame_time_s:
+                frames["frame_time_s"] = float(frame_time_s)
         return {"frames": frames, "mask_steps": self.mask_kernel.describe_steps()}
 
     def default_metadata_keys(self):

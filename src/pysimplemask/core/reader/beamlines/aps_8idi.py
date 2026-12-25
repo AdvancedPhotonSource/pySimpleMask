@@ -4,6 +4,8 @@
 
 import logging
 
+import numpy as np
+
 from ..base_reader import FileReader
 from ..formats import get_format_loader
 from ..metadata import read_nexus_metadata
@@ -45,11 +47,13 @@ METADATA_KEYMAPS = {
 OPTIONAL_FIELDS = ["swing_angle_horizontal", "swing_angle_vertical"]
 
 
-def get_nexus_metadata(fname, metadata_fname=None, defaulted=None):
+def get_nexus_metadata(fname, metadata_fname=None, defaulted=None, pixel_size=None):
     """Read 8-ID-I NeXus metadata and derive the beam center.
 
     ``defaulted`` (a set, optional) receives the keys that the file does not
-    have and that got a default value.
+    have and that got a default value. ``pixel_size`` (meters, optional) is
+    that of the detector, where the data tells which one it is; it is used
+    instead of the one in the file.
     """
     meta, _meta_fname = read_nexus_metadata(
         fname, METADATA_KEYMAPS, OPTIONAL_FIELDS, metadata_fname=metadata_fname,
@@ -61,6 +65,15 @@ def get_nexus_metadata(fname, metadata_fname=None, defaulted=None):
             meta[key] = 0.0
             if defaulted is not None:
                 defaulted.add(key)
+
+    if pixel_size is not None:
+        for key in ("x_pixel_size", "y_pixel_size"):
+            if not np.isclose(meta[key], pixel_size, rtol=1e-3, atol=0):
+                logger.warning(
+                    "%s in the metadata is %g m, but the pixels of this detector "
+                    "are %g m; using that", key, meta[key], pixel_size,
+                )
+            meta[key] = pixel_size
 
     # Beam center = recorded center + detector translation in pixels.
     meta["beam_center_x"] = (
@@ -86,20 +99,25 @@ def get_nexus_metadata(fname, metadata_fname=None, defaulted=None):
     return meta
 
 
-def get_metadata(fname, metadata_fname=None, defaulted=None):
+def get_metadata(fname, metadata_fname=None, defaulted=None, pixel_size=None):
     """Return 8-ID-I metadata, falling back to defaults on any failure.
 
-    ``defaulted``: see ``get_nexus_metadata``.
+    ``defaulted``, ``pixel_size``: see ``get_nexus_metadata``.
     """
     try:
         return get_nexus_metadata(
-            fname, metadata_fname=metadata_fname, defaulted=defaulted
+            fname,
+            metadata_fname=metadata_fname,
+            defaulted=defaulted,
+            pixel_size=pixel_size,
         )
     except Exception:
         logger.info(
             "Failed to read metadata from %s; using defaults.", fname, exc_info=True
         )
         meta = DEFAULT_METADATA.copy()
+        if pixel_size is not None:
+            meta["pixel_size"] = pixel_size
         meta["meta_fname"] = "default_metadata"
         return meta
 
@@ -118,5 +136,8 @@ class APS8IDIReader(FileReader):
 
     def _get_metadata(self, metadata_fname=None):
         return get_metadata(
-            self.fname, metadata_fname=metadata_fname, defaulted=self.metadata_defaults
+            self.fname,
+            metadata_fname=metadata_fname,
+            defaulted=self.metadata_defaults,
+            pixel_size=self.loader.pixel_size,
         )

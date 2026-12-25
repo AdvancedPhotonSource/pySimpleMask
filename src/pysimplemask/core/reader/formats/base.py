@@ -18,6 +18,9 @@ class ScatteringDataset(abc.ABC):
     # Frames averaged into one image, by default, when browsing the frames.
     # Loaders of sparse frames, each too faint to show on its own, set more.
     default_frame_average = 1
+    # Pixel size of the detector in meters, set by the loaders whose files are
+    # of one detector only. It is then used instead of that of the metadata.
+    pixel_size = None
 
     def __init__(self, fname):
         self.fname = fname
