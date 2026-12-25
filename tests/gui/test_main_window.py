@@ -923,7 +923,6 @@ def _write_timepix(path):
 
 
 def test_rawdata_browses_timepix_in_frames_of_100_us(qapp, tmp_path):
-    pytest.importorskip("numba")
     path = tmp_path / "scan.tpx"
     _write_timepix(path)
     gui = SimpleMaskGUI()
@@ -941,24 +940,6 @@ def test_rawdata_browses_timepix_in_frames_of_100_us(qapp, tmp_path):
     gui.spinBox_frame_average.setValue(2)
     _show_rawdata_frame(gui, 1)
     assert gui.mp1.image[6, 5] == (3 + 4) / 2
-
-
-def test_timepix_without_numba_says_what_is_missing(qapp, tmp_path, monkeypatch):
-    def load_reader():
-        raise ImportError("Timepix raw files need numba")
-
-    monkeypatch.setattr("pysimplemask.core.model.load_reader", load_reader)
-    path = tmp_path / "scan.tpx"
-    _write_timepix(path)
-    gui = SimpleMaskGUI()
-    gui.fname.setText(str(path))
-    assert gui.load() is False
-    assert gui.statusbar.currentMessage() == "Timepix raw files need numba"
-    assert gui.btn_load.text() == "Load"
-
-    gui = _launch_gui(qapp, path)   # and as the file given at launch
-    assert gui.statusbar.currentMessage() == "Timepix raw files need numba"
-    assert gui.fname.text() == ""
 
 
 def test_rawdata_shows_rigaku_frames_in_log_scale(qapp, tmp_path):

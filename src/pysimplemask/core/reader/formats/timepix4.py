@@ -7,13 +7,12 @@ The detector has no frames: it writes one word per photon hit, with its time.
 The hits are decoded by ``timepix4_reader``, the reader of boost_corr, and
 sorted into frames of ``bin_time_s`` when the file is loaded.
 
-The reader needs numba, the ``timepix`` extra. This module does not, so that
-the files are recognized, and what is missing can be said, without it.
+The reader is compiled by numba, the ``timepix`` extra, where that is installed;
+elsewhere it uses numpy, which takes about 3 times as long.
 """
 
 import logging
 import os
-import sys
 
 import numpy as np
 
@@ -31,7 +30,8 @@ TIMEPIX_ENDINGS = (".tpx", ".tpx.000", ".tpx.001", ".tpx.002")
 
 # A tempus capture is made of UDP frames of this size, with a magic number in
 # the header of each. The files end in .bin as those of a Rigaku detector do,
-# which have no header at all.
+# which have no header at all. The reader has these numbers too, but importing it
+# imports numba, which is slow and not needed to tell the files apart.
 _UDP_HEADER = 54
 _UDP_FRAME = _UDP_HEADER + 4960
 _UDP_MAGIC = bytes.fromhex("12345678")
@@ -67,26 +67,6 @@ def is_timepix4_raw(fname):
     return fname.endswith(".bin") and is_tempus_raw(fname)
 
 
-def load_reader():
-    """Return the module ``timepix4_reader``.
-
-    Raises:
-        ImportError: If numba, which it needs, cannot be imported.
-    """
-    try:
-        from . import timepix4_reader
-    except ImportError as err:
-        if getattr(sys, "frozen", False):
-            hint = "this build of the desktop app was made without it"
-        else:
-            hint = (
-                "install it with: pip install 'pysimplemask[timepix]' "
-                f"({err.__cause__ or err})"
-            )
-        raise ImportError(f"Timepix raw files need numba; {hint}") from err
-    return timepix4_reader
-
-
 class Timepix4Dataset(ScatteringDataset):
     """Loader for one acquisition of a Timepix4 detector.
 
@@ -99,14 +79,17 @@ class Timepix4Dataset(ScatteringDataset):
     pixel_size = PIXEL_SIZE
 
     def __init__(self, fname, bin_time_s=DEFAULT_BIN_TIME_S, **kwargs):
+        from . import timepix4_reader  # here, not above: see _UDP_HEADER
+
         super().__init__(fname)
         self.frame_time_s = float(bin_time_s)
-        events = load_reader().read_events(fname)
+        events = timepix4_reader.read_events(fname)
         self.det_size = tuple(events.shape)
         totals = events.totals()
         logger.info(
-            "Timepix4 %s: %d hits decoded in %.1f s, left out: %s",
+            "Timepix4 %s: %d hits decoded in %.1f s with %s, left out: %s",
             events.detector, events.index.size, events.timing["wall"],
+            "numpy" if timepix4_reader.njit is None else "numba",
             {key: totals[key] for key in _LEFT_OUT if totals.get(key)},
         )
         if events.index.size == 0:

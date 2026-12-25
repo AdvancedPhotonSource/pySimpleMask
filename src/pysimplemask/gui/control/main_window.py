@@ -2132,16 +2132,15 @@ class SimpleMaskGUI(QMainWindow, Ui):
         if not os.path.isfile(fname):   # gone since launch; load() would ask for another
             return
         self.fname.setText(fname)
-        try:
-            self.load_data()
+        if self.load():
             return
-        except ActionError as exc:
-            logger.warning("%s; starting in the folder %s", exc, self.work_dir)
-            message = f"Not a dataset: {fname}. Browsing starts in its folder."
-            if isinstance(exc.__cause__, ImportError):   # it may well be one
-                message = str(exc)
         self.fname.clear()
-        self.statusbar.showMessage(message, 8000)
+        logger.warning(
+            "%s is not a dataset; starting in its folder %s", fname, self.work_dir
+        )
+        self.statusbar.showMessage(
+            f"Not a dataset: {fname}. Browsing starts in its folder.", 8000
+        )
 
     def load(self) -> bool:
         """The Load button: load the file in the fname box (asking for one if
@@ -2211,13 +2210,6 @@ class SimpleMaskGUI(QMainWindow, Ui):
         reason = ""
         try:
             ok = self.sm.read_data(fname, **kwargs)
-        except ImportError as exc:
-            # a package that is not installed: say so first, the status line
-            # may have no room for it behind a long path
-            logger.error("Failed to load %s: %s", fname, exc)
-            self.btn_load.setText("Load")
-            self.statusbar.showMessage(str(exc), 8000)
-            raise ActionError(str(exc)) from exc
         except Exception as exc:
             ok = False
             reason = f": {exc}"

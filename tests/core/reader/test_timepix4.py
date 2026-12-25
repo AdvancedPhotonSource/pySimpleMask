@@ -3,10 +3,10 @@
 """Tests for the Timepix4 raw files (tempus and aeon750k): how they are told
 from other files, and how their hits become frames.
 
-The files are written by ``timepix4_synth``. What needs numba, the ``timepix``
-extra, is skipped without it; what must work without it is not."""
+The files are written by ``timepix4_synth``. They are read with numba, the
+``timepix`` extra, where it is installed, and with numpy elsewhere; CI has a job
+for each."""
 
-import importlib.util
 import logging
 import sys
 
@@ -25,10 +25,6 @@ from pysimplemask.core.reader.formats import (
 )
 
 from . import timepix4_synth as synth
-
-needs_numba = pytest.mark.skipif(
-    importlib.util.find_spec("numba") is None, reason="needs the timepix extra"
-)
 
 FRAME = 4000   # clock ticks (25 ns) in a frame of 100 us
 T0 = 6_164_759_765   # the counter of tempus runs freely, it does not start at 0
@@ -73,7 +69,7 @@ def make_tempus(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Telling the files apart: without numba
+# Telling the files apart
 # ---------------------------------------------------------------------------
 
 
@@ -110,24 +106,9 @@ def test_dataset_of_a_folder(make_tempus, tmp_path):
     assert find_dataset(str(tmp_path)) == str(tmp_path / "scan_BOT.bin")
 
 
-def test_without_numba_the_model_says_what_to_install(make_tpx, monkeypatch):
-    monkeypatch.setitem(sys.modules, "numba", None)   # an import of it fails
-    name = "pysimplemask.core.reader.formats.timepix4_reader"
-    monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.delattr(
-        "pysimplemask.core.reader.formats.timepix4_reader", raising=False
-    )
-    path = make_tpx([(0, 5, 6, 3)])
-    with pytest.raises(ImportError, match=r"pysimplemask\[timepix\]"):
-        SimpleMaskModel().read_data(path)
-    assert get_handler("APS_8IDI", path) is None   # as for any file it cannot read
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    with pytest.raises(ImportError, match="this build of the desktop app"):
-        SimpleMaskModel().read_data(path)
-
-
 def test_constants_are_those_of_the_reader():
-    reader = pytest.importorskip("numba") and timepix4.load_reader()
+    from pysimplemask.core.reader.formats import timepix4_reader as reader
+
     assert (timepix4._UDP_HEADER, timepix4._UDP_FRAME, timepix4._UDP_MAGIC) == (
         reader.UDP_HDR, reader.UDP_FRAME, reader.UDP_MAGIC,
     )
@@ -138,7 +119,6 @@ def test_constants_are_those_of_the_reader():
 # ---------------------------------------------------------------------------
 
 
-@needs_numba
 def test_frames_are_100_us_by_default(make_tpx):
     path = make_tpx([(0, 5, 6, 3), (1, 5, 6, 2), (1, 7, 300, 1), (3, 9, 400, 4), (4, 0, 0, 1)])
     loader = get_format_loader(path)
@@ -157,7 +137,22 @@ def test_frames_are_100_us_by_default(make_tpx):
     assert loader.get_frames_mean(0, 4)[6, 5] == 5 / 4
 
 
-@needs_numba
+def test_numba_is_not_needed(make_tempus, monkeypatch, caplog):
+    path = make_tempus([(0, 5, 6, 3), (1, 7, 300, 2), (2, 9, 9, 1)])
+    expected = get_format_loader(path).get_scattering(num_frames=0)
+
+    monkeypatch.setitem(sys.modules, "numba", None)   # an import of it fails
+    name = "pysimplemask.core.reader.formats.timepix4_reader"
+    monkeypatch.delitem(sys.modules, name)
+    monkeypatch.delattr(name)
+    model = SimpleMaskModel()
+    with caplog.at_level(logging.INFO):
+        assert model.read_data(path, num_frames=0)
+    assert "with numpy" in caplog.text
+    assert np.array_equal(model.dset.scat, expected)
+    assert expected[6, 5] == 3 / 2
+
+
 def test_mean_is_over_the_frames_asked_for(make_tpx):
     path = make_tpx([(0, 5, 6, 3), (1, 5, 6, 2), (3, 9, 400, 4), (4, 0, 0, 1)])
     loader = get_format_loader(path)
@@ -170,7 +165,6 @@ def test_mean_is_over_the_frames_asked_for(make_tpx):
             loader.get_frames_mean(begin, end)
 
 
-@needs_numba
 def test_sum_does_not_depend_on_the_chunks(make_tpx, monkeypatch):
     rng = np.random.default_rng(3)
     rows = [(int(f), int(x), int(y), 1) for f, x, y in
@@ -183,7 +177,6 @@ def test_sum_does_not_depend_on_the_chunks(make_tpx, monkeypatch):
     assert whole.sum() > 0
 
 
-@needs_numba
 def test_other_bin_time(make_tpx):
     path = make_tpx([(0, 5, 6, 3), (1, 5, 6, 2), (3, 9, 400, 4), (4, 0, 0, 1)])
     loader = get_format_loader(path, bin_time_s=200e-6)
@@ -191,7 +184,6 @@ def test_other_bin_time(make_tpx):
     assert loader.get_frames_mean(0, 1)[6, 5] == 5
 
 
-@needs_numba
 def test_a_file_shorter_than_two_frames_is_one_frame(make_tpx):
     """A blank scan can have a single hit."""
     loader = get_format_loader(make_tpx([]))
@@ -199,7 +191,6 @@ def test_a_file_shorter_than_two_frames_is_one_frame(make_tpx):
     assert loader.get_scattering(num_frames=-1).sum() == 1
 
 
-@needs_numba
 def test_a_file_without_hits_is_refused(tmp_path):
     path = tmp_path / "empty.tpx"
     words = [synth.control_word(top, synth.HEARTBEAT, 32769 * k)
@@ -209,7 +200,6 @@ def test_a_file_without_hits_is_refused(tmp_path):
         get_format_loader(str(path))
 
 
-@needs_numba
 def test_more_counts_than_a_byte_holds(make_tpx):
     # 90 hits of a pixel per frame of 100 us, in one frame of 1 ms
     rows = [(f, 5, 6, 90) for f in range(10)] + [(25, 0, 0, 1)]
@@ -217,7 +207,6 @@ def test_more_counts_than_a_byte_holds(make_tpx):
     assert loader.get_frames_mean(0, 1)[6, 5] == 900
 
 
-@needs_numba
 def test_tempus(make_tempus):
     top = make_tempus([(0, 5, 6, 3), (1, 7, 300, 2), (2, 9, 9, 1)])
     for path in (top, top.replace("_TOP", "_BOT")):   # either file stands for both
@@ -228,7 +217,6 @@ def test_tempus(make_tempus):
         assert loader.get_frames_mean(1, 2)[300, 7] == 2
 
 
-@needs_numba
 @pytest.mark.parametrize("member", [0, 1, 2])
 def test_three_chips(tmp_path, member):
     for chip in range(3):
@@ -246,7 +234,6 @@ def test_three_chips(tmp_path, member):
 # ---------------------------------------------------------------------------
 
 
-@needs_numba
 def test_reader_blocks_and_frame_range(make_tpx):
     path = make_tpx([(f, 5, 6, f + 1) for f in range(8)] + [(8, 0, 0, 1)])
     dset = get_handler("APS_8IDI", path)
@@ -257,7 +244,6 @@ def test_reader_blocks_and_frame_range(make_tpx):
     assert sums[:, 6, 5].tolist() == [3, 7, 11, 15]
 
 
-@needs_numba
 def test_model_takes_the_pixel_size_of_the_chip(make_tempus, make_nexus_8idi, caplog):
     """The metadata of tempus has 75 um, that of a Rigaku detector."""
     make_nexus_8idi(name="scan_metadata.hdf")

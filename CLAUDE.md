@@ -204,9 +204,10 @@ geometry directly. `core/` imports no Qt and is fully scriptable.
   (55 um) replaces that of the metadata, which has 75 um for tempus (origin
   `"detector"`). `formats/timepix4_reader.py` is a **copy** of the reader of boost_corr,
   which owns it: do not edit it here (`test_timepix4_reader_copy.py` compares them). It
-  needs numba (the `timepix` extra) and is imported only by `load_reader()`; without
-  numba `SimpleMaskModel.read_data` raises the ImportError that says what to install.
-  A packaged app has it only if built with `PYSIMPLEMASK_TIMEPIX=1`.
+  has each inner loop twice: compiled by numba (the `timepix` extra) where that is
+  installed, else in numpy, with the same result in about 3 times the time. Import it
+  only where a file is read, since it imports numba. A packaged app has numba only if
+  built with `PYSIMPLEMASK_NUMBA=1`.
 - **Frame browsing** (the GUI's `rawdata` and `rawdata * mask` channels; the latter
   multiplies each frame by `sm.mask`, the blemish until a mask is applied): a loader that can read a few frames
   quickly sets `num_browsable_frames` and implements `get_frames_mean(begin_idx, end_idx)`

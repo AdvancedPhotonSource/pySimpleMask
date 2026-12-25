@@ -115,15 +115,16 @@ and a **headless Python API** that can drive the full pipeline from scripts.
 ```bash
 pip install "pysimplemask[gui]"   # the desktop app (PySide6, pyqtgraph)
 pip install pysimplemask          # the library and command-line tools only, no Qt
-pip install "pysimplemask[gui,timepix]"   # the desktop app that also reads Timepix4 raw files (numba)
+pip install "pysimplemask[gui,timepix]"   # the desktop app with numba, which reads Timepix4 raw files faster
 ```
 
 A Timepix4 detector records photon hits, not frames. pySimpleMask sorts the hits into
 frames of 100 µs when it loads the file: that is the frame that `rawdata` shows, and
 the one that frame numbers count. Give any raw file of the acquisition, the others are
 found. A single 100 µs frame is nearly empty; raise **Average** to see the pattern.
-The packaged desktop apps are built without this unless asked for, see
-[building releases](docs/releases/building-releases.md#timepix4-support).
+Loading takes about a second for 10 million hits, or a third of that with numba. The
+packaged desktop apps are built without numba unless asked for, see
+[building releases](docs/releases/building-releases.md#timepix4-files-and-numba).
 
 ### From Source
 ```bash

@@ -62,6 +62,7 @@ jobs:
       - name: Install without Qt
         run: |
           python -m pip install --upgrade pip
+          # nor numba: here the Timepix4 files are read with numpy
           python -m pip install -e ".[dev,web]"
 
       - name: No Qt was pulled in

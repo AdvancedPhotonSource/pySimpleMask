@@ -128,9 +128,8 @@ def test_bundle_leaves_out_the_mcp_bridge(monkeypatch):
     assert {"mcp", "pysimplemask.agent.stdio"} <= set(captured["excludes"])
 
 
-_TIMEPIX_MODULES = {
-    "pysimplemask.core.reader.formats.timepix4_reader", "numba", "llvmlite",
-}
+_TIMEPIX_READER = "pysimplemask.core.reader.formats.timepix4_reader"
+_NUMBA_MODULES = {"numba", "llvmlite"}
 
 
 def _analysis_of_spec(monkeypatch):
@@ -145,26 +144,27 @@ def _analysis_of_spec(monkeypatch):
 
 
 @pytest.mark.parametrize("value", [None, "", "0"])
-def test_bundle_leaves_out_timepix_by_default(monkeypatch, value):
-    """Also in a build environment that has numba."""
-    monkeypatch.delenv("PYSIMPLEMASK_TIMEPIX", raising=False)
+def test_bundle_reads_timepix_without_numba_by_default(monkeypatch, value):
+    """numba is left out also in a build environment that has it."""
+    monkeypatch.delenv("PYSIMPLEMASK_NUMBA", raising=False)
     if value is not None:
-        monkeypatch.setenv("PYSIMPLEMASK_TIMEPIX", value)
+        monkeypatch.setenv("PYSIMPLEMASK_NUMBA", value)
     captured = _analysis_of_spec(monkeypatch)
-    assert _TIMEPIX_MODULES <= set(captured["excludes"])
-    assert not _TIMEPIX_MODULES & set(captured["hiddenimports"])
+    assert _TIMEPIX_READER in captured["hiddenimports"]
+    assert _NUMBA_MODULES <= set(captured["excludes"])
+    assert not _NUMBA_MODULES & set(captured["hiddenimports"])
 
 
-def test_bundle_with_timepix_when_asked_for(monkeypatch):
-    monkeypatch.setenv("PYSIMPLEMASK_TIMEPIX", "1")
+def test_bundle_with_numba_when_asked_for(monkeypatch):
+    monkeypatch.setenv("PYSIMPLEMASK_NUMBA", "1")
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
     captured = _analysis_of_spec(monkeypatch)
-    assert _TIMEPIX_MODULES <= set(captured["hiddenimports"])
-    assert not _TIMEPIX_MODULES & set(captured["excludes"])
+    assert _NUMBA_MODULES | {_TIMEPIX_READER} <= set(captured["hiddenimports"])
+    assert not _NUMBA_MODULES & set(captured["excludes"])
 
 
-def test_bundle_with_timepix_needs_numba(monkeypatch):
-    monkeypatch.setenv("PYSIMPLEMASK_TIMEPIX", "1")
+def test_numba_must_be_there_when_asked_for(monkeypatch):
+    monkeypatch.setenv("PYSIMPLEMASK_NUMBA", "1")
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     with pytest.raises(SystemExit, match="numba is not installed"):
         _analysis_of_spec(monkeypatch)

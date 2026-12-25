@@ -42,7 +42,6 @@ def get_format_loader(fname, **kwargs):
 
     Raises:
         ValueError: If the extension is not recognized.
-        ImportError: If the file is Timepix4 and numba is not installed.
     """
     if is_timepix4_raw(fname):   # before .bin, which tempus files end in
         logger.info("Timepix4 dataset")
